@@ -41,20 +41,29 @@ if [[ -x "$ROOTFS/usr/local/bin/andy" ]]; then
     ln -sf andy "$ROOTFS/usr/local/bin/andy-pam-auth"
 fi
 
-if [[ -c /dev/kgsl-3d0 && -x "$ROOTFS/usr/bin/virgl_test_server" ]]; then
-    # Route multi-surface layer-shell (`quickshell`) through 0%-idle-CPU forking `virgl_test_server --use-egl-surfaceless`
-    # over hardware Adreno Turnip+Zink (0 `msm_kgsl.ko` SIGKILLs, `QSG_RENDER_LOOP=basic` for instant touch/swipe
-    # delivery without multi-thread `polishAndSync` stalls, and Qt 6 ARM64 V4 JIT enabled), while Hyprland and all
-    # user apps (GTK4, Qt6, Firefox, omacam, omaphone, omamessages) run directly on Adreno Turnip Vulkan at 120 Hz.
+# Disable PipeWire client module-rt on Android KGSL kernels where
+# libpipewire-module-rt triggers SIGKILL in direct-KGSL Vulkan clients
+# (keeps full PipeWire audio, volume, and stream routing intact).
+mkdir -p "$ROOTFS/etc/pipewire/client.conf.d"
+cat > "$ROOTFS/etc/pipewire/client.conf.d/10-andy-no-rt.conf" <<'PW_EOF'
+context.properties = {
+    module.rt = false
+}
+PW_EOF
+chmod 0644 "$ROOTFS/etc/pipewire/client.conf.d/10-andy-no-rt.conf"
+
+if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json" ]]; then
+    # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
+    # Vulkan 1.4 (`QSG_RENDER_LOOP=threaded`, 120 Hz zero-copy `zwp_linux_dmabuf_v1`)
+    # with `libandy_kgsl_egl.so` pre-forked QProcess Zygote and PipeWire `module.rt = false`.
     rm -f "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omandy.conf"
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 ANDY_MCP_SOCK=/run/andy/mcp.sock
-LD_PRELOAD=
-GALLIUM_DRIVER=virpipe
-VTEST_SOCKET_NAME=/run/user/${TARGET_UID}/virgl-gl.sock
-QSG_RHI_BACKEND=opengl
-QSG_RENDER_LOOP=basic
+LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
+QSG_RHI_BACKEND=vulkan
+QSG_RENDER_LOOP=threaded
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 SHENV_EOF
