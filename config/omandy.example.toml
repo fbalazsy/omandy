@@ -1,0 +1,44 @@
+# Example declarative `omandy` (Omarchy on Android) configuration.
+# Hardware keys never live here — cryptographic keys stay in Android's hardware KeyMint TEE.
+
+[device]
+name = "refphone"
+support_tier = "tier-s"            # tier-s (avb_custom_key relock) | tier-a (unlocked only)
+
+[profile]
+andy_profile = "omandy"
+
+[theme]
+source = "omarchy"
+name = "kanagawa"
+wallpaper = "theme"
+
+[apps]
+install = ["AndyAgentCore", "AndySurfaceHost", "GmsCore", "GsfProxy"]
+remove  = []
+
+[settings]
+"system:screen_off_timeout" = 60000
+"global:window_animation_scale" = 0.5
+"global:transition_animation_scale" = 0.5
+"global:adb_enabled" = 0           # Hard invariant: 0 in production builds
+
+[network]
+mesh = "tailscale-ed25519"
+allow_idle_traffic = ["tailscale"]
+
+[agent]
+tier_default = "read"              # read | act | privileged
+confirm_biometric = ["sms", "calls", "pkg_install", "pkg_delete", "peer_enroll", "ota"]
+banking_mode = "guarded_user0"
+protected_packages = [
+  "com.example.finance",
+  "com.example.finance.auth",
+  "com.example.egov",
+  "com.example.eid.identity",
+  "com.example.eid.docs",
+  "prod.com.pingidentity.pingid",
+  "com.google.android.apps.authenticator2",
+  "com.github.android",
+  "com.x8bit.bitwarden",
+]

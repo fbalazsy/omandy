@@ -1,0 +1,931 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# `omandy` profile (Omarchy on Android: `omamobile` on `andy`) idempotent rootfs adapter sync.
+# Invoked by `andy-linuxd` (`uid=0`) before container privilege drop when `ANDY_PROFILE=omandy`,
+# and during offline rootfs build (`build-omandy-rootfs.sh`).
+#
+# Keeps 100% of Omarchy / omamobile-shell / Squeekboard / Firefox / Camera profile adaptations
+# inside `profiles/omandy/`, leaving `andy-linuxd` and `andy-session` completely DE/distro-agnostic.
+set -euo pipefail
+
+RAW_ROOTFS="${1:?Usage: rootfs-sync.sh <rootfs_dir> [uid] [gid]}"
+ROOTFS="${RAW_ROOTFS%/}"
+TARGET_UID="${2:-10500}"
+TARGET_GID="${3:-10500}"
+PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+mkdir -p \
+    "$ROOTFS/etc/andy" \
+    "$ROOTFS/etc/pam.d" \
+    "$ROOTFS/usr/local/bin" \
+    "$ROOTFS/usr/local/lib" \
+    "$ROOTFS/usr/lib/omamobile/shell-env.d" \
+    "$ROOTFS/usr/share/omamobile/hypr" \
+    "$ROOTFS/usr/share/omamobile/shell"
+
+# Keep container /usr/local/{bin,lib} substrate binaries in lockstep with /system_ext on boot.
+if [[ -f /system_ext/etc/andy/libandy_kgsl_egl.so ]]; then
+    cp -f /system_ext/etc/andy/libandy_kgsl_egl.so "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
+    chmod 0755 "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
+fi
+for sys_bin in andy andy-app-window andy-session andy-universal; do
+    if [[ -x "/system_ext/bin/$sys_bin" ]]; then
+        cp -f "/system_ext/bin/$sys_bin" "$ROOTFS/usr/local/bin/$sys_bin"
+        chmod 0755 "$ROOTFS/usr/local/bin/$sys_bin"
+    fi
+done
+if [[ -x "$ROOTFS/usr/local/bin/andy" ]]; then
+    ln -sf andy "$ROOTFS/usr/local/bin/andyd"
+    ln -sf andy "$ROOTFS/usr/local/bin/nmcli"
+    ln -sf andy "$ROOTFS/usr/local/bin/brightnessctl"
+    ln -sf andy "$ROOTFS/usr/local/bin/andy-pam-auth"
+fi
+
+if [[ -c /dev/kgsl-3d0 && -x "$ROOTFS/usr/bin/virgl_test_server" ]]; then
+    # Route multi-surface layer-shell (`quickshell`) through 0%-idle-CPU forking `virgl_test_server --use-egl-surfaceless`
+    # over hardware Adreno Turnip+Zink (0 `msm_kgsl.ko` SIGKILLs, `QSG_RENDER_LOOP=basic` for instant touch/swipe
+    # delivery without multi-thread `polishAndSync` stalls, and Qt 6 ARM64 V4 JIT enabled), while Hyprland and all
+    # user apps (GTK4, Qt6, Firefox, omacam, omaphone, omamessages) run directly on Adreno Turnip Vulkan at 120 Hz.
+    rm -f "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omandy.conf"
+    cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
+PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+ANDY_MCP_SOCK=/run/andy/mcp.sock
+LD_PRELOAD=
+GALLIUM_DRIVER=virpipe
+VTEST_SOCKET_NAME=/run/user/${TARGET_UID}/virgl-gl.sock
+QSG_RHI_BACKEND=opengl
+QSG_RENDER_LOOP=basic
+QS_DISABLE_CRASH_HANDLER=1
+QS_DISABLE_DMABUF=1
+SHENV_EOF
+elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
+    cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
+PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+ANDY_MCP_SOCK=/run/andy/mcp.sock
+LD_PRELOAD=
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.aarch64.json
+NODEVICE_SELECT=1
+VK_LOADER_LAYERS_DISABLE=~implicit~
+VN_DEBUG=vtest
+VTEST_SOCKET_NAME=/run/user/${TARGET_UID}/venus.sock
+QSG_RHI_BACKEND=vulkan
+QSG_RENDER_LOOP=threaded
+QV4_FORCE_INTERPRETER=1
+QS_DISABLE_CRASH_HANDLER=1
+QS_DISABLE_DMABUF=1
+SHENV_EOF
+else
+    cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<'SHENV_EOF'
+PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+ANDY_MCP_SOCK=/run/andy/mcp.sock
+QSG_RHI_BACKEND=vulkan
+QSG_RENDER_LOOP=threaded
+QV4_FORCE_INTERPRETER=1
+QS_DISABLE_CRASH_HANDLER=1
+QS_DISABLE_DMABUF=1
+SHENV_EOF
+fi
+chmod 0644 "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf"
+
+# Ensure Hyprland locks to the display's native high refresh rate (120 Hz on reference hardware) instead of
+# downgrading to 60 Hz when monitors.lua loads after omamobile's device.lua.
+MON_LUA="$ROOTFS/home/andy/.config/hypr/monitors.lua"
+if [[ -f "$MON_LUA" ]]; then
+    sed -i -E 's/mode = "(preferred|highrr)"/mode = "1080x2412@120"/g; s/output = ""/output = "WAYLAND-1"/g' "$MON_LUA"
+    chown "$TARGET_UID:$TARGET_GID" "$MON_LUA" 2>/dev/null || true
+fi
+
+# 1. Install `omamobile` profile Hyprland device hook, top-bar corner cutout, and screen lock/wake hook.
+if [[ -f "$PROFILE_DIR/device.lua" ]]; then
+    cp -f "$PROFILE_DIR/device.lua" "$ROOTFS/usr/share/omamobile/hypr/device.lua"
+    chmod 0644 "$ROOTFS/usr/share/omamobile/hypr/device.lua"
+fi
+if [[ -f "$PROFILE_DIR/bar-cutout.json" ]]; then
+    cp -f "$PROFILE_DIR/bar-cutout.json" "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
+    chmod 0644 "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
+fi
+if [[ -f "$PROFILE_DIR/shell.toml" && -d "$ROOTFS/home/andy" ]]; then
+    mkdir -p "$ROOTFS/home/andy/.config/omarchy"
+    cp -f "$PROFILE_DIR/shell.toml" "$ROOTFS/home/andy/.config/omarchy/shell.toml"
+    chmod 0644 "$ROOTFS/home/andy/.config/omarchy/shell.toml"
+    chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.config" "$ROOTFS/home/andy/.config/omarchy" "$ROOTFS/home/andy/.config/omarchy/shell.toml" 2>/dev/null || true
+fi
+if [[ -f "$PROFILE_DIR/screen-hook.sh" ]]; then
+    cp -f "$PROFILE_DIR/screen-hook.sh" "$ROOTFS/etc/andy/screen-hook.sh"
+    chmod 0755 "$ROOTFS/etc/andy/screen-hook.sh"
+fi
+if [[ -f "$PROFILE_DIR/andy-autorotate.py" ]]; then
+    cp -f "$PROFILE_DIR/andy-autorotate.py" "$ROOTFS/usr/local/bin/andy-autorotate"
+    chmod 0755 "$ROOTFS/usr/local/bin/andy-autorotate"
+fi
+rm -f "$ROOTFS/usr/local/bin/andy-camera" "$ROOTFS/usr/local/bin/omacam"
+
+# 2. Wire vanilla `omamobile-shell` PAM service (`omarchy-lock-password`) to generic `pam_andy.so`.
+if ! grep -q "pam_andy.so" "$ROOTFS/etc/pam.d/omarchy-lock-password" 2>/dev/null; then
+    cat > "$ROOTFS/etc/pam.d/omarchy-lock-password" <<'PAM_EOF'
+#%PAM-1.0
+auth       required    pam_andy.so
+account    required    pam_permit.so
+PAM_EOF
+    chmod 0644 "$ROOTFS/etc/pam.d/omarchy-lock-password"
+fi
+
+# 2b. Purge any stale desktop Chromium web-app warning toast from notification state early on boot.
+NOTIF_DIR="$ROOTFS/home/andy/.local/state/omarchy/notifications"
+for njson in "$NOTIF_DIR/live.json" "$NOTIF_DIR/history.json"; do
+    if [[ -f "$njson" ]] && grep -q "Chromium-based browser" "$njson" 2>/dev/null; then
+        printf '[]\n' > "$njson"
+        chown "$TARGET_UID:$TARGET_GID" "$njson" 2>/dev/null || true
+    fi
+done
+if [[ -d "$NOTIF_DIR" ]]; then
+    for nf in "$NOTIF_DIR"/*.json "$NOTIF_DIR"/history/*.json; do
+        [[ -f "$nf" && "${nf##*/}" != "history.json" && "${nf##*/}" != "live.json" ]] || continue
+        if grep -q "Chromium-based browser" "$nf" 2>/dev/null; then
+            rm -f "$nf"
+        fi
+    done
+fi
+
+# 3. Guard desktop DPMS blanking (`omarchy-brightness-display` & `lock/Service.qml`) when Android
+#    PowerManager + `andy-linuxd` own physical OLED power (`ANDY_RUNTIME_DIR`).
+BRIGHT_BIN="$ROOTFS/usr/share/omarchy/bin/omarchy-brightness-display"
+if [[ -f "$BRIGHT_BIN" ]] && ! grep -q "ANDY_RUNTIME_DIR" "$BRIGHT_BIN"; then
+    python3 - "$BRIGHT_BIN" <<'PY' 2>/dev/null || sed -i 's/^if \[\[ \$step == "off" \]\]; then$/if [[ $step == "off" ]]; then\n  [[ -n "${ANDY_RUNTIME_DIR:-}" ]] \&\& exit 0/' "$BRIGHT_BIN"
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+needle = 'if [[ $step == "off" ]]; then\n'
+if needle in t and "ANDY_RUNTIME_DIR" not in t:
+    p.write_text(t.replace(needle, needle + '  [[ -n "${ANDY_RUNTIME_DIR:-}" ]] && exit 0\n', 1))
+PY
+    chmod 0755 "$BRIGHT_BIN"
+fi
+
+LOCK_SVC="$ROOTFS/usr/share/omarchy/shell/plugins/lock/Service.qml"
+if [[ -f "$LOCK_SVC" ]] && ! grep -q "ANDY_RUNTIME_DIR" "$LOCK_SVC"; then
+    sed -i 's/^  function runBlank() {$/  function runBlank() {\n    if (Quickshell.env("ANDY_RUNTIME_DIR") !== "") return/' "$LOCK_SVC"
+    chmod 0644 "$LOCK_SVC"
+fi
+
+# 3b. Neutralize quickshell 0.3.2 IdleMonitor.enabled 50ms pulse (`idleRearming`) null-pointer dereference,
+#     avoid transient startup PanelWindow/VkSwapchainKHR creation+teardown (`bootIntro`, desktop `defaultBarLoader`
+#     before `omamobile.bar` binds), and prevent desktop `omarchy.dock` from overlapping `omamobile-dock`.
+IDLE_SVC="$ROOTFS/usr/share/omarchy/shell/plugins/services/idle/Service.qml"
+if [[ -f "$IDLE_SVC" ]] && grep -q "!root\.idleRearming" "$IDLE_SVC"; then
+    sed -i \
+        -e 's/ && !root\.idleRearming//' \
+        -e 's/onFirstIdleTimeoutSecondsChanged: { idleRearming = true; idleRearmTimer\.restart() }/onFirstIdleTimeoutSecondsChanged: {}/' \
+        "$IDLE_SVC"
+    chmod 0644 "$IDLE_SVC"
+fi
+
+SHELL_QML="$ROOTFS/usr/share/omarchy/shell/shell.qml"
+if [[ -f "$SHELL_QML" ]]; then
+    sed -i \
+        -e 's/property BackgroundIntro bootIntro: BackgroundIntro { host: shell }/property var bootIntro: QtObject { property bool active: false }/' \
+        -e 's/active: shell\.activeBarId === shell\.defaultBarId$/active: shell.activeBarId === shell.defaultBarId \&\& (shell.selectedBarId === shell.defaultBarId || shell.failedBarId !== "")/' \
+        "$SHELL_QML"
+    chmod 0644 "$SHELL_QML"
+fi
+
+# 3c. Use hardware GPU SDF Rectangle borders (`usesOverlayBorder: false`) instead of QtQuick.Shapes
+#     Loop-Blinn `Shape.CurveRenderer` (`BorderOverlay.qml` / `Background.qml`), which triggers an
+#     in-kernel KGSL `SIGKILL` on Qualcomm GKI 5.10 multi-surface Vulkan clients.
+BORDER_SURF="$ROOTFS/usr/share/omarchy/shell/Ui/BorderSurface.qml"
+BORDER_OVL="$ROOTFS/usr/share/omarchy/shell/Ui/BorderOverlay.qml"
+if [[ -f "$BORDER_SURF" ]] && grep -q "Border\.needsOverlay" "$BORDER_SURF"; then
+    cat > "$BORDER_SURF" <<'BS_EOF'
+import QtQuick
+import qs.Commons
+
+Rectangle {
+  id: root
+
+  property var borderSpec: Border.none()
+  property real padding: 0
+  property real topPadding: padding
+  property real rightPadding: padding
+  property real bottomPadding: padding
+  property real leftPadding: padding
+
+  readonly property real borderTop: Border.top(borderSpec)
+  readonly property real borderRight: Border.right(borderSpec)
+  readonly property real borderBottom: Border.bottom(borderSpec)
+  readonly property real borderLeft: Border.left(borderSpec)
+  readonly property real contentTopInset: borderTop + topPadding
+  readonly property real contentRightInset: borderRight + rightPadding
+  readonly property real contentBottomInset: borderBottom + bottomPadding
+  readonly property real contentLeftInset: borderLeft + leftPadding
+  readonly property bool usesOverlayBorder: false
+
+  border.color: Border.color(borderSpec)
+  border.width: Math.max(borderTop, borderRight, borderBottom, borderLeft)
+}
+BS_EOF
+    chmod 0644 "$BORDER_SURF"
+    if [[ -f "$BORDER_OVL" ]]; then
+        cat > "$BORDER_OVL" <<'BO_EOF'
+import QtQuick
+import qs.Commons
+
+Item {
+  property var borderSpec: Border.none()
+  property real radius: 0
+}
+BO_EOF
+        chmod 0644 "$BORDER_OVL"
+    fi
+    rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+fi
+
+if [[ -d "$ROOTFS/usr/share/omarchy/shell" ]]; then
+    while IFS= read -r qf; do
+        [[ -n "$qf" ]] || continue
+        sed -i 's/Shape\.CurveRenderer/Shape.GeometryRenderer/g' "$qf"
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    done < <(grep -rl 'Shape\.CurveRenderer' "$ROOTFS/usr/share/omarchy/shell" --include='*.qml' 2>/dev/null || true)
+fi
+
+SHELL_JSON="$ROOTFS/home/andy/.config/omarchy/shell.json"
+if [[ -f "$SHELL_JSON" ]] && { ! grep -q '"omarchy\.dev-gallery"' "$SHELL_JSON" || grep -q '"omarchy\.menu"' "$SHELL_JSON"; }; then
+    python3 - "$SHELL_JSON" "$ROOTFS" <<'PY' 2>/dev/null || true
+import glob, json, os, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+rootfs = sys.argv[2]
+data = json.loads(p.read_text())
+all_ids = []
+for pat in [
+    os.path.join(rootfs, "usr/share/omarchy/shell/plugins/*/manifest.json"),
+    os.path.join(rootfs, "usr/share/omarchy/shell/plugins/*/*/manifest.json"),
+    os.path.join(rootfs, "usr/share/omamobile/shell/plugins/*/manifest.json"),
+    os.path.join(rootfs, "home/andy/.config/omarchy/plugins/*/manifest.json"),
+]:
+    for mp in sorted(glob.glob(pat)):
+        try:
+            pid = json.loads(pathlib.Path(mp).read_text()).get("id")
+            if pid and pid not in all_ids:
+                all_ids.append(pid)
+        except Exception:
+            pass
+keep_mobile = {x for x in all_ids if x.startswith("omamobile.")} | {
+    "omarchy.background", "omarchy.lock", "omarchy.notifications", "omarchy.osd",
+    "omarchy.battery", "omarchy.idle", "omarchy.nightlight", "omarchy.media",
+    "omarchy.menu",
+}
+dp = set(data.get("disabledPlugins", []))
+dp.discard("omarchy.menu")
+for x in all_ids:
+    if x not in keep_mobile:
+        dp.add(x)
+for x in ("omarchy.remote-session", "omarchy.dock", "omarchy.dev-gallery", "omarchy.bar"):
+    dp.add(x)
+data["disabledPlugins"] = sorted(dp)
+p.write_text(json.dumps(data, indent=2) + "\n")
+PY
+    chown "$TARGET_UID:$TARGET_GID" "$SHELL_JSON" 2>/dev/null || true
+fi
+
+# Mark desktop systemd/nm-online first-run complete in zero-systemd `andy` containers so
+# desktop-only `systemctl --user` failure does not re-trigger `Setup Wi-Fi` / `Setup Git` toasts every boot.
+if [[ -d "$ROOTFS/home/andy" && ! -f "$ROOTFS/home/andy/.local/state/omarchy/done/first-run-user" ]]; then
+    rm -f "$ROOTFS/home/andy/.local/state/omarchy/notifications"/*.json 2>/dev/null || true
+    mkdir -p "$ROOTFS/home/andy/.local/state/omarchy/done"
+    touch "$ROOTFS/home/andy/.local/state/omarchy/done/first-run-user"
+    chown -R "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local/state/omarchy" 2>/dev/null || true
+fi
+
+# 4. Keep Glance wallpaper razor-sharp at native 1080x2412 and smoothly crossfade (`opacity: root.pinOpacity`)
+#    to a native full-resolution Adreno 730 blur behind the PIN pad (no downscaled layer.textureSize cache).
+LOCK_VIEW="$ROOTFS/usr/share/omarchy/shell/plugins/lock/LockView.qml"
+if [[ -f "$LOCK_VIEW" ]]; then
+    if ! grep -q "opacity: root.pinOpacity" "$LOCK_VIEW"; then
+        sed -i '/blurMax: 32/{N;s/blurMax: 32\n *blurMultiplier: 1\.0/opacity: root.pinOpacity\n      blurMax: 64\n      blurMultiplier: 1.0/}' "$LOCK_VIEW" || true
+        sed -i '/blurMax: 128/{N;s/blurMax: 128\n *blurMultiplier: 1\.25/opacity: root.pinOpacity\n      blurMax: 64\n      blurMultiplier: 1.0/}' "$LOCK_VIEW" || true
+    fi
+    sed -i \
+        -e '/^ *layer\.enabled: true$/d' \
+        -e '/^ *layer\.smooth: true$/d' \
+        -e '/^ *layer\.textureSize: Qt\.size(/d' \
+        -e 's/blurMax: 48/blurMax: 64/' \
+        "$LOCK_VIEW" || true
+    chmod 0644 "$LOCK_VIEW"
+fi
+
+# 4b. Ensure container `systemd-cat` shim mirrors logs to ~/Phone/Download/ when `.andy-debug-log` is present.
+cat > "$ROOTFS/usr/local/bin/systemd-cat" <<'SYSCAT_EOF'
+#!/usr/bin/env bash
+if [[ -S /run/systemd/journal/stdout && -x /usr/bin/systemd-cat ]]; then
+    exec /usr/bin/systemd-cat "$@"
+fi
+tag="systemd-cat"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -t) tag="${2:-systemd-cat}"; shift 2 ;;
+        -t*) tag="${1#-t}"; shift ;;
+        --identifier=*) tag="${1#*=}"; shift ;;
+        --identifier) tag="${2:-systemd-cat}"; shift 2 ;;
+        -p|--priority|--stderr-priority) shift 2 ;;
+        -p*|--priority=*|--stderr-priority=*|--level-prefix=*) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+log_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/andy"
+mkdir -p "$log_dir" 2>/dev/null || log_dir="/tmp"
+log_file="$log_dir/${tag}.log"
+if [[ -f "${HOME:-/home/andy}/Phone/Download/.andy-debug-log" ]]; then
+    log_file="${HOME:-/home/andy}/Phone/Download/andy-${tag}.log"
+fi
+if [[ "$tag" == "omarchy-startup-cover" ]]; then
+    # Avoid spawning a second concurrent quickshell instance over the mobile lock/home shell at boot.
+    exit 0
+fi
+if [[ "$tag" == "omarchy-shell" ]]; then
+    export PATH="/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin"
+    export ANDY_MCP_SOCK="${ANDY_MCP_SOCK:-/run/andy/mcp.sock}"
+    unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF ANDY_SHARE_QTRHI ANDY_VK_SHARE_DEVICE QSG_RENDER_LOOP VN_DEBUG LD_PRELOAD
+    for env_conf in /usr/lib/omamobile/shell-env.d/*.conf; do
+        [[ -f "$env_conf" ]] || continue
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                export "${line?}"
+            fi
+        done < "$env_conf"
+    done
+    if [[ $# -gt 0 ]]; then
+        while true; do
+            "$@" >>"$log_file" 2>&1
+            rc=$?
+            echo "[andy-shell] exited rc=$rc at $(date +%H:%M:%S)" >>"$log_file"
+            sleep 0.3
+        done
+    fi
+fi
+if [[ $# -eq 0 ]]; then
+    cat >>"$log_file"
+    exit 0
+fi
+exec "$@" >>"$log_file" 2>&1
+SYSCAT_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/systemd-cat"
+
+# 5. Clear reference phone bottom rounded OLED corners (`bottomCornerInset: 22`), pre-cache
+#    App Library GridView delegates (`cacheBuffer: 4000`) for zero-stutter scrolling.
+for rel in \
+    "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.launcher/Launcher.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.launcher/Launcher.qml"; do
+    lp="$ROOTFS/$rel"
+    if [[ -f "$lp" ]] && ! grep -q "bottomCornerInset" "$lp"; then
+        sed -i 's/readonly property int dockHeight: inputHeight + Style\.spacing\.xxl \* 2/readonly property int bottomCornerInset: 22\n  readonly property int dockHeight: inputHeight + Style.spacing.xxl * 2 + bottomCornerInset/' "$lp"
+        sed -i '/SearchPill {/{N;N;s/SearchPill {\n *anchors\.fill: parent\n *anchors\.margins: Style\.spacing\.xxl/SearchPill {\n          anchors.fill: parent\n          anchors.margins: Style.spacing.xxl\n          anchors.bottomMargin: Style.spacing.xxl + root.bottomCornerInset/}' "$lp"
+        sed -i '/id: input$/{N;N;s/id: input\n *anchors\.fill: parent\n *anchors\.margins: Style\.spacing\.xxl/id: input\n          anchors.fill: parent\n          anchors.margins: Style.spacing.xxl\n          anchors.bottomMargin: Style.spacing.xxl + root.bottomCornerInset/}' "$lp"
+    fi
+    if [[ -f "$lp" ]] && ! grep -q "cacheBuffer: 4000" "$lp"; then
+        if grep -q "cacheBuffer: 1600" "$lp"; then
+            sed -i 's/cacheBuffer: 1600/cacheBuffer: 4000/' "$lp"
+        else
+            sed -i 's/objectName: "drawerGrid"/objectName: "drawerGrid"\n        cacheBuffer: 4000/' "$lp"
+        fi
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+    # Prevent `gesturePrepare()` (`root.warm = true` for 600ms on every Home screen touch) from ticking
+    # the off-screen 1080x2412 `omamobile-launcher` PanelWindow (`root.progress === 0`) during horizontal
+    # HomePager app scrolling, eliminating 10 MB/frame redundant VirGL readbacks and scroll stalls.
+    if [[ -f "$lp" ]] && grep -q "running: root\.warm || root\.fingerOnDrawer || settle\.running" "$lp"; then
+        sed -i 's/running: root\.warm || root\.fingerOnDrawer || settle\.running/running: (root.fingerOnDrawer \&\& root.progress > 0) || settle.running/' "$lp"
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+    # Ensure bottom-edge upward swipe on `omamobile-home-indicator` dismisses an open `omamobile.quicksettings`
+    # shade first instead of opening App Switcher / App Library behind the open top-bar shade.
+    if [[ -f "$lp" ]] && ! grep -q 'isPluginOpen("omamobile.quicksettings")' "$lp"; then
+        python3 - "$lp" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old1 = "if (recents || root.opened) return"
+new1 = 'if (recents || root.opened || (root.shell && typeof root.shell.isPluginOpen === "function" && root.shell.isPluginOpen("omamobile.quicksettings"))) return'
+old2 = 'if (!recents && swipeY < -24 && root.opened) {'
+new2 = 'if (!recents && swipeY < -20 && root.shell && typeof root.shell.isPluginOpen === "function" && root.shell.isPluginOpen("omamobile.quicksettings")) {\n          root.shell.hide("omamobile.quicksettings")\n        } else if (!recents && swipeY < -24 && root.opened) {'
+if old1 in t and old2 in t:
+    p.write_text(t.replace(old1, new1, 1).replace(old2, new2, 1))
+PY
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5a-0. In App Switcher (`Switcher.qml`), capture a crisp static snapshot on open (`live: false`)
+#       instead of continuous `live: true` 10 MB/frame CPU screencopy readbacks during swipe-up.
+for swrel in \
+    "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.switcher/Switcher.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.switcher/Switcher.qml"; do
+    swp="$ROOTFS/$swrel"
+    if [[ -f "$swp" ]] && grep -q "live: true" "$swp"; then
+        sed -i 's/live: true/live: false/' "$swp"
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5a-1b. Flush one extra QSG swap after PanelWindow orientation resize (`virpipe` EGL reallocates
+#        the wl_egl_window backbuffer on the next swap; static bars/docks would otherwise stay at
+#        the previous landscape width until their next repaint). Zero idle CPU (runs 2 ticks only on turn).
+for qmlrel in \
+    "usr/share/omamobile/shell/plugins/omamobile.bar/Bar.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.bar/Bar.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.bar/Bar.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.launcher/Launcher.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.launcher/Launcher.qml"; do
+    qp="$ROOTFS/$qmlrel"
+    if [[ -f "$qp" ]] && grep -q "requestUpdate()" "$qp"; then
+        sed -i '/requestUpdate()/d' "$qp"
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+    if [[ -f "$qp" ]] && ! grep -q "andyResizeFlushV2" "$qp"; then
+        python3 - "$qp" <<'PY' 2>/dev/null || true
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+# Clean up earlier v1 snippet if present
+t = re.sub(
+    r'\n      onWidthChanged: \{ andyResizeFlush(?:Bar|Dock|Strip)\.pass = 0;.*?\n      \}',
+    '',
+    t,
+    flags=re.S,
+)
+changed = False
+for ns, tid in [
+    ('WlrLayershell.namespace: "omarchy-bar"', 'andyResizeFlushV2Bar'),
+    ('WlrLayershell.namespace: "omamobile-dock"', 'andyResizeFlushV2Dock'),
+    ('WlrLayershell.namespace: "omamobile-home-strip"', 'andyResizeFlushV2Strip'),
+]:
+    if ns in t and tid not in t:
+        snippet = (
+            f'{ns}\n'
+            f'      property int {tid}Pass: 0\n'
+            f'      onWidthChanged: {{ {tid}Pass = 0; {tid}.restart() }}\n'
+            f'      onHeightChanged: {{ {tid}Pass = 0; {tid}.restart() }}\n'
+            f'      Rectangle {{ width: 1; height: 1; opacity: ({tid}Pass % 2 === 1) ? 0.01 : 0.0; color: "#000000" }}\n'
+            f'      Timer {{\n'
+            f'        id: {tid}\n'
+            f'        interval: 80\n'
+            f'        repeat: true\n'
+            f'        onTriggered: {{\n'
+            f'          {tid}Pass += 1\n'
+            f'          if ({tid}Pass >= 3) {{ {tid}Pass = 0; stop() }}\n'
+            f'        }}\n'
+            f'      }}'
+        )
+        t = t.replace(ns, snippet, 1)
+        changed = True
+if changed:
+    p.write_text(t)
+PY
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5a-2. Allow upward swipe anywhere on the QuickSettings bottom scrim or notification shade card
+#       to smoothly slide and dismiss the pulled-down top-bar shade (`omamobile.quicksettings`).
+for qsrel in \
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.quicksettings/QuickSettings.qml"; do
+    qsp="$ROOTFS/$qsrel"
+    if [[ -f "$qsp" ]] && ! grep -q "andy-bottom-swipe-dismiss" "$qsp"; then
+        python3 - "$qsp" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old_scrim = """    MouseArea {
+      anchors.fill: parent
+      onClicked: root.dismiss()
+    }"""
+new_scrim = """    MouseArea {
+      // andy-bottom-swipe-dismiss
+      anchors.fill: parent
+      property real startY: 0
+      onPressed: function(mouse) { startY = mouse.y; drag.offset = 0 }
+      onPositionChanged: function(mouse) { drag.offset = Math.min(0, mouse.y - startY) }
+      onReleased: function(mouse) {
+        if (drag.offset < -Style.space(36) || Math.abs(mouse.y - startY) < Style.space(12)) root.dismiss()
+        drag.offset = 0
+      }
+      onCanceled: drag.offset = 0
+    }"""
+old_shade = "      MouseArea { anchors.fill: parent }"
+new_shade = """      MouseArea {
+        anchors.fill: parent
+        property real startY: 0
+        onPressed: function(mouse) { startY = mouse.y; drag.offset = 0 }
+        onPositionChanged: function(mouse) { drag.offset = Math.min(0, mouse.y - startY) }
+        onReleased: {
+          if (drag.offset < -Style.space(36)) root.dismiss()
+          drag.offset = 0
+        }
+        onCanceled: drag.offset = 0
+      }"""
+old_list = """        Flickable {
+          id: shadeList
+          visible: root.notifications.length > 0"""
+new_list = """        Flickable {
+          id: shadeList
+          visible: root.notifications.length > 0
+          interactive: contentHeight > height + 1"""
+if old_scrim in t:
+    t = t.replace(old_scrim, new_scrim, 1)
+if old_shade in t:
+    t = t.replace(old_shade, new_shade, 1)
+if old_list in t and "interactive: contentHeight > height + 1" not in t.split("id: shadeList", 1)[1][:180]:
+    t = t.replace(old_list, new_list, 1)
+p.write_text(t)
+PY
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5a. Convert App Switcher (`Switcher.qml`) `ScreencopyView` from continuous 120 Hz `live: true`
+#     (`N * 10.4 MB/frame` `glReadPixels` + CPU SHM + VirGL socket uploads causing multi-hundred-ms freezes)
+#     to one-shot GPU texture snapshots (`live: false` + `captureFrame()` on open), keeping crisp real window
+#     previews while making swipe-up Recents & horizontal card scrolling instantaneous.
+for srel in \
+    "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.switcher/Switcher.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.switcher/Switcher.qml"; do
+    sp="$ROOTFS/$srel"
+    if [[ -f "$sp" ]] && ! grep -q "Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)" "$sp"; then
+        sed -i '/onCaptureSourceChanged: if (captureSource) captureFrame()/d' "$sp"
+        sed -i \
+            -e 's/live: true/live: false\n            Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)\n            onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)/' \
+            -e 's/live: false$/live: false\n            Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)\n            onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)/' \
+            "$sp"
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5b. Wire omamobile QuickSettings tiles (Mobile Data, Hotspot, Airplane mode) and Mobile Network
+#     settings page (`omamobile.mobilenetwork`) to generic `andy` Layer 2 CLI (`andy modem`, `andy airplane`, `nmcli`).
+cat > "$ROOTFS/usr/local/bin/omamobile-sit" <<'SIT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+    data)
+        want="${2:-on}"
+        exec andy modem data "$want" >/dev/null
+        ;;
+    roaming)
+        want="${2:-on}"
+        exec andy modem roaming "$want" >/dev/null
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+SIT_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/omamobile-sit"
+
+cat > "$ROOTFS/usr/local/bin/omamobile-mobile-network" <<'MNET_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="${1:-status}"
+case "$cmd" in
+    data)
+        exec andy modem data "${2:-on}" >/dev/null
+        ;;
+    roaming)
+        exec andy modem roaming "${2:-on}" >/dev/null
+        ;;
+    modem)
+        # On Andy Fusion OS the cellular modem runs on stock Android RIL; toggling maps to airplane mode inverse.
+        if [[ "${2:-on}" == "off" ]]; then
+            exec andy airplane on >/dev/null
+        else
+            exec andy airplane off >/dev/null
+        fi
+        ;;
+    apn|attach-apn)
+        exit 0
+        ;;
+    status|*)
+        raw="$(andy modem status 2>/dev/null || echo '{}')"
+        python3 - "$raw" <<'PY'
+import json, sys
+try:
+    m = json.loads(sys.argv[1]).get("result", {}).get("structuredContent", {}) or {}
+except Exception:
+    m = {}
+sim_ready = bool(m.get("simReady"))
+sim_absent = bool(m.get("simAbsent"))
+registered = bool(m.get("registered"))
+data_en = bool(m.get("dataEnabled", m.get("dataConnected")))
+data_up = bool(m.get("dataConnected"))
+roam_allow = bool(m.get("roamingAllowed", True))
+roam_now = bool(m.get("roamingNow", False))
+airplane = bool(m.get("airplaneMode", False))
+op = str(m.get("operatorName") or "")
+tech = str(m.get("tech") or "")
+sig = int(m.get("signalStrength") or 0)
+reg = "roaming" if (registered and roam_now) else ("home" if registered else ("not-registered" if airplane else "searching"))
+sim_state = "absent" if sim_absent else ("ready" if sim_ready else "unknown")
+out = {
+    "installed": True,
+    "running": not airplane,
+    "stage": "running",
+    "carrier": op,
+    "tech": tech,
+    "registration": reg,
+    "signal": sig if registered else -1,
+    "sim": {"state": sim_state, "pin_lock": "off"},
+    "data": {"available": True, "enabled": data_en, "up": data_up},
+    "roaming": {"allowed": roam_allow, "now": roam_now},
+    "apn": {"in_use": "carrier-default", "source": "carrier-database", "configured": "auto", "attach_source": "same"},
+    "modem": {"available": True, "enabled": not airplane, "running": not airplane, "started": True, "provisioned": True, "restart_needed": False, "sleep_blocked": False},
+}
+print(json.dumps(out))
+PY
+        ;;
+esac
+MNET_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/omamobile-mobile-network"
+
+cat > "$ROOTFS/usr/local/bin/rfkill" <<'RFK_EOF'
+#!/usr/bin/env bash
+# Generic `rfkill` adapter for `omamobile.quicksettings` Airplane mode tile backed by `andy`.
+set -euo pipefail
+case "${1:-}" in
+    block)
+        [[ "${2:-}" == "wlan" ]] && exec andy airplane on >/dev/null
+        exit 0
+        ;;
+    unblock)
+        [[ "${2:-}" == "wlan" ]] && exec andy airplane off >/dev/null
+        exit 0
+        ;;
+    *)
+        raw="$(andy modem status 2>/dev/null || echo '{}')"
+        state="unblocked"
+        if echo "$raw" | grep -q '"airplaneMode": true'; then
+            state="blocked"
+        fi
+        printf 'wlan %s\nbluetooth %s\nwwan %s\n' "$state" "$state" "$state"
+        ;;
+esac
+RFK_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/rfkill"
+
+# Patch `tile-state.sh` cleanly so Mobile Data tile reads live `omamobile-mobile-network status`
+# when `/run/omamobile-sit/state.json` is absent (zero-systemd Andy container).
+for rel in \
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh" \
+    "home/andy/.config/omarchy/plugins/omamobile.quicksettings/tile-state.sh"; do
+    ts="$ROOTFS/$rel"
+    if [[ -f "$ts" ]] && ! grep -q "omamobile-mobile-network status" "$ts"; then
+        python3 - "$ts" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+needle = 'state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}\nif have omamobile-sit && [ -r "$state" ] && have python3; then'
+inject = '''state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}
+if have omamobile-mobile-network && [ ! -r "$state" ] && have python3; then
+  t omamobile-mobile-network status | python3 -I -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+except Exception:
+    print("data=none"); sys.exit(0)
+d = s.get("data") or {}
+print("data=" + ("on" if d.get("enabled") else "off"))
+sig = int(s.get("signal", -1))
+print("data_signal=%d" % sig)
+words = [w for w in (str(s.get("carrier") or "").strip(), str(s.get("tech") or "").strip()) if w]
+print("data_status=" + (" ".join(words) if words else "No signal"))
+'
+elif have omamobile-sit && [ -r "$state" ] && have python3; then'''
+if needle in t:
+    p.write_text(t.replace(needle, inject, 1))
+PY
+        chmod 0755 "$ts"
+    fi
+done
+
+# Ensure QuickSettings default tile layout includes Hotspot right on page 1 alongside Mobile data & Airplane!
+for rel in \
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/TilesModel.js" \
+    "home/andy/.config/omarchy/plugins/omamobile.quicksettings/TilesModel.js"; do
+    tm="$ROOTFS/$rel"
+    if [[ -f "$tm" ]] && ! grep -q '"mobile-data", "hotspot"' "$tm"; then
+        sed -i 's/"mobile-data", "rotation-lock", "airplane", "location",/"mobile-data", "hotspot", "airplane", "location",/' "$tm"
+    fi
+done
+
+
+# 6. Replace GTK symbolic icon names in Squeekboard YAML layouts with crisp Nerd Font `label:` glyphs,
+#    and ship clean Nerd Font overrides for built-in numeric/phone/PIN layouts (no literal "icon" keys).
+for kb_dir in \
+    "$ROOTFS/usr/share/omamobile/squeekboard/keyboards" \
+    "$ROOTFS/home/andy/.local/share/squeekboard/keyboards"; do
+    if [[ -d "$kb_dir" ]]; then
+        find "$kb_dir" -type f -name '*.yaml' | while IFS= read -r yf; do
+            if grep -q 'icon: "' "$yf" 2>/dev/null; then
+                sed -i \
+                    -e 's/icon: "key-shift"/label: "󰘶"/g' \
+                    -e 's/icon: "edit-clear-symbolic"/label: "󰁮"/g' \
+                    -e 's/icon: "keyboard-mode-symbolic"/label: "󰖟"/g' \
+                    -e 's/icon: "key-enter"/label: "󰌑"/g' \
+                    -e 's/icon: "go-up-symbolic"/label: "󰘶"/g' \
+                    "$yf"
+            fi
+        done
+    fi
+done
+if [[ -d "$ROOTFS/home/andy" ]]; then
+    mkdir -p "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number" \
+             "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/pin"
+    cat > "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number/us.yaml" <<'SQ_NUM_EOF'
+---
+outlines:
+    default: { width: 72, height: 50 }
+    action:  { width: 72, height: 50 }
+    wide:    { width: 144, height: 50 }
+    strip:   { width: 90, height: 34 }
+
+views:
+    base:
+        - "Mic Paste Emoji Hide"
+        - "( 1 2 3 )"
+        - "# 4 5 6 +"
+        - "* 7 8 9 -"
+        - "BackSpace 0 space Return"
+
+buttons:
+    Mic:
+        outline: "strip"
+        label: "󰍬 Mic"
+        keysym: "XF86Dictate"
+    Paste:
+        outline: "strip"
+        label: "󰅌 Paste"
+        keysym: "XF86Paste"
+    Emoji:
+        outline: "strip"
+        label: "󰞅 Emoji"
+        keysym: "XF86EmojiPicker"
+    Hide:
+        outline: "strip"
+        label: "󰌐 Hide"
+        keysym: "XF86Keyboard"
+    BackSpace:
+        outline: "action"
+        label: "󰁮"
+        keysym: "BackSpace"
+    space:
+        outline: "wide"
+        label: "␣"
+        text: " "
+    Return:
+        outline: "action"
+        label: "󰌑"
+        keysym: "Return"
+SQ_NUM_EOF
+    cp -f "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number/us.yaml" \
+          "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number/us_wide.yaml"
+    cp -f "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number/us.yaml" \
+          "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/pin/us.yaml"
+    cp -f "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number/us.yaml" \
+          "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/pin/us_wide.yaml"
+    chmod 0644 "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/number/"*.yaml \
+               "$ROOTFS/home/andy/.local/share/squeekboard/keyboards/pin/"*.yaml
+    chown -R "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local/share/squeekboard" 2>/dev/null || true
+fi
+
+# 7. Firefox AutoConfig mobile viewport fit (~584 CSS px via layout.css.devPixelsPerPx=1.85 -> 0 right-edge clipping).
+FF_PREF_DIR="$ROOTFS/usr/lib/firefox/defaults/pref"
+FF_CFG="$ROOTFS/usr/lib/firefox/andy.cfg"
+if [[ -d "$ROOTFS/usr/lib/firefox" ]] && ! grep -q "layout.css.devPixelsPerPx" "$FF_CFG" 2>/dev/null; then
+    mkdir -p "$FF_PREF_DIR"
+    cat > "$FF_PREF_DIR/autoconfig.js" <<'FF_AC'
+pref("general.config.filename", "andy.cfg");
+pref("general.config.obscure_value", 0);
+FF_AC
+    cat > "$FF_CFG" <<'FF_CFG_EOF'
+// mobile layout fit (~584 CSS px on 1080px display)
+defaultPref("layout.css.devPixelsPerPx", "1.85");
+defaultPref("browser.uidensity", 1);
+defaultPref("browser.tabs.inTitlebar", 0);
+defaultPref("apz.allow_zooming", true);
+defaultPref("dom.w3c_touch_events.enabled", 1);
+defaultPref("widget.wayland.vsync.enabled", true);
+FF_CFG_EOF
+    chmod 0644 "$FF_PREF_DIR/autoconfig.js" "$FF_CFG"
+    rm -f "$ROOTFS/usr/lib/firefox/distribution/policies.json"
+fi
+
+# 7b. Allow `omarchy-launch-webapp` (both `/usr/bin/omarchy-launch-webapp` and `/usr/share/omarchy/bin/omarchy-launch-webapp`)
+#     and `uwsm-app` GPU env isolation to fall back cleanly to 120 Hz Adreno 730 Turnip+Zink Firefox
+#     on mobile ARM64 where Chromium is omitted. Never follow symlinks outside `$ROOTFS`.
+for WEBAPP_BIN in \
+    "$ROOTFS/usr/bin/omarchy-launch-webapp" \
+    "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-webapp"; do
+    if [[ -f "$WEBAPP_BIN" && ! -L "$WEBAPP_BIN" ]] && ! grep -q "andy-firefox-webapp-fallback-v3" "$WEBAPP_BIN"; then
+        TMP_WB="${WEBAPP_BIN}.andy.tmp"
+        {
+            head -n 1 "$WEBAPP_BIN"
+            cat <<'WB_EOF'
+# andy-firefox-webapp-fallback-v3
+if ! command -v chromium >/dev/null 2>&1 && ! command -v google-chrome-stable >/dev/null 2>&1 && ! command -v brave >/dev/null 2>&1 && [ -x /usr/bin/firefox ]; then
+  unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF
+  if [ -c /dev/kgsl-3d0 ]; then
+    export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.json"
+    export MESA_LOADER_DRIVER_OVERRIDE="zink"
+    export LD_PRELOAD="/usr/local/lib/libandy_kgsl_egl.so"
+  fi
+  export MOZ_ENABLE_WAYLAND=1
+  for _arg in "$@"; do
+    case "$_arg" in
+      --app=http://*| --app=https://*) _url="${_arg#--app=}"; exec setsid -f /usr/bin/firefox --new-window "$_url" >/dev/null 2>&1 < /dev/null ;;
+      http://*|https://*) exec setsid -f /usr/bin/firefox --new-window "$_arg" >/dev/null 2>&1 < /dev/null ;;
+    esac
+  done
+  [ -n "${1:-}" ] && exec setsid -f /usr/bin/firefox --new-window "${1#--app=}" >/dev/null 2>&1 < /dev/null
+fi
+WB_EOF
+            tail -n +2 "$WEBAPP_BIN"
+        } > "$TMP_WB"
+        mv -f "$TMP_WB" "$WEBAPP_BIN"
+        chmod 0755 "$WEBAPP_BIN"
+    fi
+done
+if [[ -f "$ROOTFS/usr/bin/omarchy-launch-webapp" && ! -L "$ROOTFS/usr/bin/omarchy-launch-webapp" && -d "$ROOTFS/usr/share/omarchy/bin" ]]; then
+    ln -sfn /usr/bin/omarchy-launch-webapp "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-webapp"
+fi
+
+# Hide desktop systemd-only `uuctl.desktop` (`uwsm` rofi unit picker) in zero-systemd `andy` containers.
+UUCTL_DESKTOP="$ROOTFS/usr/share/applications/uuctl.desktop"
+if [[ -f "$UUCTL_DESKTOP" && ! -L "$UUCTL_DESKTOP" ]] && ! grep -q "^NoDisplay=" "$UUCTL_DESKTOP"; then
+    printf 'NoDisplay=true\n' >> "$UUCTL_DESKTOP"
+fi
+
+# Prevent `omamobile-launch` from cross-focusing Linux apps (e.g. `firefox`, `discord`, `chrome`)
+# when launching an Android `.desktop` entry (`andy-android-<pkg>`) whose reverse-DNS suffix matches.
+OM_LAUNCH="$ROOTFS/usr/bin/omamobile-launch"
+if [[ -f "$OM_LAUNCH" && ! -L "$OM_LAUNCH" ]] && ! grep -q "andy-android-matcher-v1" "$OM_LAUNCH"; then
+    python3 - "$OM_LAUNCH" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+needle = 'def matchers(app_id, entry):\n    """(window classes, web-app host) that mean this app is already open."""\n'
+inject = needle + (
+    '    # andy-android-matcher-v1: match embedded Android windows strictly by StartupWMClass\n'
+    '    if str(app_id or "").startswith("andy-android-") or entry.get("X-Andy-Android-Package"):\n'
+    '        wm = (entry.get("StartupWMClass") or str(app_id or "")).lower()\n'
+    '        return ({wm} if wm else set()), None\n'
+)
+if needle in t:
+    p.write_text(t.replace(needle, inject, 1))
+PY
+    chmod 0755 "$OM_LAUNCH"
+fi
+
+UWSM_SHIM="$ROOTFS/usr/local/bin/uwsm-app"
+if [[ -f "$UWSM_SHIM" ]] && ! grep -q "ANDY_SHARE_QTRHI" "$UWSM_SHIM"; then
+    TMP_UW="${UWSM_SHIM}.andy.tmp"
+    {
+        head -n 1 "$UWSM_SHIM"
+        cat <<'UW_EOF'
+# Prevent child apps spawned from quickshell from inheriting shell-only GPU/QSG env vars
+unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF ANDY_SHARE_QTRHI ANDY_VK_SHARE_DEVICE QSG_RENDER_LOOP VN_DEBUG
+if [ -c /dev/kgsl-3d0 ]; then
+  export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.json"
+  export MESA_LOADER_DRIVER_OVERRIDE="zink"
+  export LD_PRELOAD="/usr/local/lib/libandy_kgsl_egl.so"
+fi
+UW_EOF
+        tail -n +2 "$UWSM_SHIM"
+    } > "$TMP_UW"
+    mv -f "$TMP_UW" "$UWSM_SHIM"
+    chmod 0755 "$UWSM_SHIM"
+fi
+
+# 8. Seed user lockscreen toggles & omacam Reference lens table on existing userdata if absent.
+TOGGLES_DIR="$ROOTFS/home/andy/.local/state/omarchy/toggles"
+if [[ -d "$ROOTFS/home/andy" ]]; then
+    mkdir -p "$TOGGLES_DIR"
+    for t in lock-keypad lock-on-start; do
+        if [[ ! -e "$TOGGLES_DIR/$t" ]]; then
+            : > "$TOGGLES_DIR/$t"
+            chown "$TARGET_UID:$TARGET_GID" "$TOGGLES_DIR/$t" 2>/dev/null || true
+        fi
+    done
+    chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local" "$ROOTFS/home/andy/.local/state" "$ROOTFS/home/andy/.local/state/omarchy" "$TOGGLES_DIR" 2>/dev/null || true
+
+    if [[ -f "$PROFILE_DIR/lenses.example.toml" ]]; then
+        OMACAM_CFG_DIR="$ROOTFS/home/andy/.config/omacam"
+        mkdir -p "$OMACAM_CFG_DIR"
+        cp -f "$PROFILE_DIR/lenses.example.toml" "$OMACAM_CFG_DIR/lenses.toml"
+        chmod 0644 "$OMACAM_CFG_DIR/lenses.toml"
+        chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.config" "$OMACAM_CFG_DIR" "$OMACAM_CFG_DIR/lenses.toml" 2>/dev/null || true
+    fi
+fi
