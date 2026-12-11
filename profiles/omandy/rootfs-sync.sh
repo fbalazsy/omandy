@@ -52,6 +52,57 @@ context.properties = {
 PW_EOF
 chmod 0644 "$ROOTFS/etc/pipewire/client.conf.d/10-andy-no-rt.conf"
 
+# Bridge hardware volume keys to Android AudioManager via AndyAgentCore MCP and display Omarchy OSD.
+cat > "$ROOTFS/usr/local/bin/omarchy-audio-output-volume" <<'VOL_EOF'
+#!/usr/bin/env bash
+action="${1:-get}"
+sock="${ANDY_MCP_SOCK:-/run/andy/mcp.sock}"
+if [[ -S "$sock" ]]; then
+    out=$(python3 - "$sock" "$action" <<'PY' 2>/dev/null
+import json, socket, sys
+sock_path, action = sys.argv[1], sys.argv[2]
+req = json.dumps({
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {"name": "phone.volume.adjust", "arguments": {"action": action}},
+}) + "\n"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sock_path)
+s.sendall(req.encode())
+buf = b""
+while b"\n" not in buf:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    buf += chunk
+s.close()
+resp = json.loads(buf.decode().splitlines()[0])
+data = resp.get("result", {}).get("structuredContent", {})
+if not data:
+    for item in resp.get("result", {}).get("content", []):
+        if item.get("type") == "text":
+            try:
+                data = json.loads(item["text"])
+            except Exception:
+                pass
+pct = int(data.get("percent", 0))
+muted = bool(data.get("muted", pct == 0))
+print(f"{pct} {1 if muted else 0}")
+PY
+)
+    if [[ -n "$out" ]]; then
+        read -r pct muted <<< "$out"
+        icon="volume-high"
+        (( muted == 1 || pct == 0 )) && icon="volume-muted"
+        exec omarchy-osd -i "$icon" -p "$pct"
+    fi
+fi
+exec /usr/share/omarchy/bin/omarchy-audio-output-volume "$@"
+VOL_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/omarchy-audio-output-volume"
+
 if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json" ]]; then
     # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
     # Vulkan 1.4 (`QSG_RENDER_LOOP=threaded`, 120 Hz zero-copy `zwp_linux_dmabuf_v1`)
