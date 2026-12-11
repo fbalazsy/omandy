@@ -16,7 +16,7 @@ local function path_exists(p)
   return false
 end
 
--- 1. Nested Wayland output matching AndySurfaceHost
+-- 1. Nested Wayland output matching AndySurface
 local monitor_rule = os.getenv("ANDY_MONITOR_RULE") or ", preferred, 0x0, auto"
 hl.config({
   monitor = { monitor_rule },
@@ -31,7 +31,7 @@ if home and path_exists(home .. "/.config/andy/display.lua") then
 end
 
 -- 2. Hardware GPU acceleration (DRM / Qualcomm KGSL Turnip+Zink / software fallback)
---    and single Linux IME (squeekboard). Android LatinIME stays suppressed on AndySurfaceHost.
+--    and single Linux IME (squeekboard). Android LatinIME stays suppressed on AndySurface.
 hl.env("PATH", "/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin")
 hl.env("AQ_BACKENDS", "wayland")
 hl.env("AQ_DMABUF_HEAP", "/dev/dma_heap/system")
@@ -41,7 +41,6 @@ hl.env("GTK_IM_MODULE", "wayland")
 hl.env("INPUT_METHOD", "none")
 hl.env("XMODIFIERS", "@im=none")
 hl.env("MESA_SHADER_CACHE_DIR", "/var/cache/mesa_shader_cache")
-hl.env("ANDY_MCP_SOCK", "/run/andy/mcp.sock")
 hl.env("GLYCIN_DISABLE_SANDBOX", "1")
 hl.env("MOZ_ENABLE_WAYLAND", "1")
 hl.env("MOZ_USE_XINPUT2", "1")

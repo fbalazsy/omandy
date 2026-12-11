@@ -16,56 +16,56 @@ SPEC.loader.exec_module(MOD)
 class TestOmamobileAutoconfig(unittest.TestCase):
     def test_1080x2412_punch_hole_and_rounded_corners_geometry(self):
         hw = {
-            "result": {
-                "structuredContent": {
-                    "device": "example-oled",
-                    "display": {
-                        "widthPx": 1080,
-                        "heightPx": 2412,
-                        "refreshHz": 120,
-                        "statusBarHeightPx": 126,
-                        "cutoutRects": [{"left": 511, "top": 33, "right": 570, "bottom": 92}],
-                        "cornerRadiusPx": {"topLeft": 115, "topRight": 115, "bottomLeft": 115, "bottomRight": 115},
+            "hardware": {
+                "manufacturer": "Example",
+                "model": "OLED",
+                "device": "example-oled",
+                "display": {
+                    "widthPx": 1080,
+                    "heightPx": 2412,
+                    "refreshHz": 120,
+                    "statusBarHeightPx": 126,
+                    "cutoutRects": [{"left": 511, "top": 33, "right": 570, "bottom": 92}],
+                    "cornerRadiusPx": {"topLeft": 115, "topRight": 115, "bottomLeft": 115, "bottomRight": 115},
+                },
+                "cameras": [
+                    {
+                        "id": "0",
+                        "libcameraId": "/andy/camera/0",
+                        "role": "main",
+                        "facing": "back",
+                        "focalLengthMm": 5.59,
+                        "aperture": 1.88,
+                        "autofocus": True,
+                        "maxWidth": 4096,
+                        "maxHeight": 3072,
+                        "modes": [[4096, 3072], [1920, 1440], [1280, 720]],
                     },
-                    "cameras": [
-                        {
-                            "id": "0",
-                            "libcameraId": "/andy/camera/0",
-                            "role": "main",
-                            "facing": "back",
-                            "focalLengthMm": 5.59,
-                            "aperture": 1.88,
-                            "autofocus": True,
-                            "maxWidth": 4096,
-                            "maxHeight": 3072,
-                            "modes": [[4096, 3072], [1920, 1440], [1280, 720]],
-                        },
-                        {
-                            "id": "2",
-                            "libcameraId": "/andy/camera/2",
-                            "role": "ultrawide",
-                            "facing": "back",
-                            "focalLengthMm": 2.15,
-                            "aperture": 2.2,
-                            "autofocus": True,
-                            "maxWidth": 4080,
-                            "maxHeight": 3072,
-                            "modes": [[4080, 3072], [1920, 1440]],
-                        },
-                        {
-                            "id": "1",
-                            "libcameraId": "/andy/camera/1",
-                            "role": "front",
-                            "facing": "front",
-                            "focalLengthMm": 3.77,
-                            "aperture": 2.45,
-                            "autofocus": False,
-                            "maxWidth": 3280,
-                            "maxHeight": 2464,
-                            "modes": [[3280, 2464], [1920, 1440]],
-                        },
-                    ],
-                }
+                    {
+                        "id": "2",
+                        "libcameraId": "/andy/camera/2",
+                        "role": "ultrawide",
+                        "facing": "back",
+                        "focalLengthMm": 2.15,
+                        "aperture": 2.2,
+                        "autofocus": True,
+                        "maxWidth": 4080,
+                        "maxHeight": 3072,
+                        "modes": [[4080, 3072], [1920, 1440]],
+                    },
+                    {
+                        "id": "1",
+                        "libcameraId": "/andy/camera/1",
+                        "role": "front",
+                        "facing": "front",
+                        "focalLengthMm": 3.77,
+                        "aperture": 2.45,
+                        "autofocus": False,
+                        "maxWidth": 3280,
+                        "maxHeight": 2464,
+                        "modes": [[3280, 2464], [1920, 1440]],
+                    },
+                ],
             }
         }
         info = MOD.unwrap_hardware_info(hw)
@@ -116,6 +116,20 @@ class TestOmamobileAutoconfig(unittest.TestCase):
             open(os.path.join(lock_dir, "autoconfig.lock"), "w").close()
             self.assertFalse(MOD.apply_autoconfig(info, td, system_cutout_path=None))
             self.assertFalse(os.path.exists(os.path.join(lock_dir, "display.lua")))
+
+    def test_reply_without_display_geometry_is_rejected(self):
+        reply = {"hardware": {"manufacturer": "Example", "model": "X", "displays": ["0"], "cameras": 3}}
+        with self.assertRaises(ValueError):
+            MOD.unwrap_hardware_info(reply)
+        self.assertEqual(MOD.main(["--input", "/nonexistent/hardware.json"]), 1)
+
+    def test_camera_list_record_maps_to_lens(self):
+        lens = MOD.camera_info_to_lens(
+            {"id": "1", "facing": "front", "role": "", "sensorOrientation": 270, "maxWidth": 3280, "maxHeight": 2464})
+        self.assertEqual(lens["role"], "front")
+        toml = MOD.render_lenses_toml("example", [lens])
+        self.assertIn('id = "/andy/camera/1"', toml)
+        self.assertIn("mirror = true", toml)
 
 
 if __name__ == "__main__":

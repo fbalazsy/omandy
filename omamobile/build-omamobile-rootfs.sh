@@ -314,7 +314,7 @@ sudo mkdir -p \
 
 gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
     -I/usr/include/libdrm \
-    "$ANDY_REPO_DIR/linuxd/gpu/kgsl_egl_shim.c" \
+    "$ANDY_REPO_DIR/supervisor/gpu/kgsl_egl_shim.c" \
     -o "$WORK_DIR/libandy_kgsl_egl.so" \
     -lEGL -ldl
 sudo install -m 0755 "$WORK_DIR/libandy_kgsl_egl.so" "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
@@ -404,7 +404,7 @@ if [[ -f "$ANDY_STATIC_BIN" ]]; then
     sudo ln -sfn andy "$ROOTFS/usr/local/bin/andy-pam-auth"
 fi
 gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
-    "$ANDY_REPO_DIR/linuxd/pam/pam_andy.c" \
+    "$ANDY_REPO_DIR/supervisor/pam/pam_andy.c" \
     -o "$WORK_DIR/pam_andy.so" \
     -lpam
 sudo mkdir -p "$ROOTFS/usr/lib/security" "$ROOTFS/etc/pam.d" "$ROOTFS/etc/andy/profiles/omamobile"
@@ -430,10 +430,13 @@ done
 sudo install -m 0755 "$SCRIPT_DIR/profile.sh" "$ROOTFS/etc/andy/profiles/omamobile/profile.sh"
 sudo install -m 0755 "$SCRIPT_DIR/screen-hook.sh" "$ROOTFS/etc/andy/profiles/omamobile/screen-hook.sh"
 sudo install -m 0755 "$SCRIPT_DIR/rootfs-sync.sh" "$ROOTFS/etc/andy/profiles/omamobile/rootfs-sync.sh"
+sudo install -m 0644 "$SCRIPT_DIR/omamobile_varlink.py" "$ROOTFS/etc/andy/profiles/omamobile/omamobile_varlink.py"
+sudo install -m 0755 "$SCRIPT_DIR/andy-omamobile-autoconfig.py" "$ROOTFS/etc/andy/profiles/omamobile/andy-omamobile-autoconfig.py"
+sudo install -m 0755 "$SCRIPT_DIR/andy-autorotate.py" "$ROOTFS/etc/andy/profiles/omamobile/andy-autorotate.py"
 sudo bash "$ROOTFS/etc/andy/profiles/omamobile/rootfs-sync.sh" "$ROOTFS" 10500 10500
 
-sudo install -m 0644 "$ANDY_REPO_DIR/linuxd/config/makepkg-andy.conf" "$ROOTFS/etc/makepkg-andy.conf"
-sudo install -m 0644 "$ANDY_REPO_DIR/linuxd/config/pipewire-aaudio.conf" "$ROOTFS/etc/pipewire/pipewire.conf.d/10-andy-aaudio.conf"
+sudo install -m 0644 "$ANDY_REPO_DIR/supervisor/config/makepkg-andy.conf" "$ROOTFS/etc/makepkg-andy.conf"
+sudo install -m 0644 "$ANDY_REPO_DIR/supervisor/config/pipewire-aaudio.conf" "$ROOTFS/etc/pipewire/pipewire.conf.d/10-andy-aaudio.conf"
 
 sudo tee "$ROOTFS/etc/andy/session.conf" >/dev/null <<'EOF'
 # Full-fledged andy Linux-on-Android substrate profile (andy + omamobile)
@@ -479,7 +482,7 @@ EOF
 sudo chown -R 10500:10500 "$ROOTFS/home/andy" "$ROOTFS/var/cache/mesa_shader_cache"
 sudo chown 0:0 "$ROOTFS/usr/lib/libaquamarine.so"*
 
-# Normalize directory ownership/modes so Android toybox `tar -xzf` inside `andy-linuxd`
+# Normalize directory ownership/modes so Android toybox `tar -xzf` inside `andy-supervisor`
 # (uid=0, supplementary gid=10500, NO CAP_DAC_OVERRIDE per AOSP domain.te neverallow)
 # can extract every directory and bind-mount ~/Phone without EACCES:
 #   - /home/andy (and subdirs) + /var/cache/mesa_shader_cache: 10500:10500 with group rwx (0770/0775)

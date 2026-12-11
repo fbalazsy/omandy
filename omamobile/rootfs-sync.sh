@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # `omamobile` profile (`andy` + `omamobile`) idempotent rootfs adapter sync.
-# Invoked by `andy-linuxd` (`uid=0`) before container privilege drop when `ANDY_PROFILE=omamobile`,
+# Invoked by `andy-supervisor` (`uid=0`) before container privilege drop when `ANDY_PROFILE=omamobile`,
 # and during offline rootfs build (`build-omamobile-rootfs.sh`).
 #
 # Keeps 100% of Omarchy / omamobile-shell / Squeekboard / Firefox / Camera profile adaptations
 # inside `omamobile/` (proposed upstream as `derekross/omamobile` `device/andy/`),
-# leaving `andy-linuxd` and `andy-session` completely DE/distro-agnostic.
+# leaving `andy-supervisor` and `andy-session` completely DE/distro-agnostic.
 set -euo pipefail
 
 RAW_ROOTFS="${1:?Usage: rootfs-sync.sh <rootfs_dir> [uid] [gid]}"
@@ -37,6 +37,7 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             "$PROFILE_DIR/device.lua" \
             "$PROFILE_DIR/andy-autorotate.py" \
             "$PROFILE_DIR/andy-omamobile-autoconfig.py" \
+            "$PROFILE_DIR/omamobile_varlink.py" \
             "$PROFILE_DIR/profile.sh" \
             "$PROFILE_DIR/screen-hook.sh" \
             "$PROFILE_DIR/shell.toml" \
@@ -97,14 +98,14 @@ context.properties = {
 PW_EOF
 chmod 0644 "$ROOTFS/etc/pipewire/client.conf.d/10-andy-no-rt.conf"
 
-# Bridge hardware volume keys, QuickSettings sliders, ringer mode & vibration
-# to Android AudioManager via AndyBridge MCP and display Omarchy OSD.
+# Route hardware volume keys, QuickSettings sliders, ringer mode and vibration to the
+# Android audio policy (`org.andy.Audio` over Varlink) and display the Omarchy OSD.
 cat > "$ROOTFS/usr/local/bin/omarchy-audio-output-volume" <<'VOL_EOF'
 #!/usr/bin/env bash
 action="${1:-get}"
 arg2="${2:-}"
 arg3="${3:-}"
-sock="${ANDY_MCP_SOCK:-/run/andy/mcp.sock}"
+sock=/run/andy/org.andy.Framework
 
 sync_feedbackd() {
     local mode="$1"
@@ -116,89 +117,90 @@ sync_feedbackd() {
     esac
 }
 
+# omarchy/omamobile stream name -> `org.andy.Audio.Stream` JSON member (with trailing comma);
+# empty for `auto`, which lets Android pick the active stream.
+stream_member() {
+    case "${1:-auto}" in
+        media|music)      printf '"stream":"music",' ;;
+        ring)             printf '"stream":"ring",' ;;
+        call|voice_call)  printf '"stream":"voice_call",' ;;
+        notification)     printf '"stream":"notification",' ;;
+        alarm)            printf '"stream":"alarm",' ;;
+    esac
+}
+
+audio_py() {
+    python3 - "$@" <<'PY' 2>/dev/null
+import json, sys
+sys.path.insert(0, "/usr/lib/omamobile")
+from omamobile_varlink import Connection
+
+STREAMS = {"media": "music", "music": "music", "ring": "ring", "call": "voice_call",
+           "voice_call": "voice_call", "notification": "notification", "alarm": "alarm"}
+MODES = ("normal", "vibrate", "silent")
+ACTIVE_CALL = {"dialing", "ringing_out", "active", "held", "waiting"}
+
+
+def ringer(c):
+    r = c.call("org.andy.Audio.GetRinger").get("ringer") or {}
+    return {
+        "ringerMode": r.get("mode", "normal"),
+        "dnd": bool(r.get("doNotDisturb", False)),
+        "vibrateOnRing": bool(r.get("vibrateOnRing", True)),
+        "haptics": bool(r.get("haptics", True)),
+    }
+
+
+cmd = sys.argv[1]
+with Connection() as c:
+    if cmd == "state":
+        media = c.call("org.andy.Audio.GetVolume", {"stream": "music"})
+        ring = c.call("org.andy.Audio.GetVolume", {"stream": "ring"})
+        voice = c.call("org.andy.Audio.GetVolume", {"stream": "voice_call"})
+        rg = ringer(c)
+        try:
+            calls = (c.call("org.andy.Telephony.GetState").get("state") or {}).get("calls") or []
+        except Exception:
+            calls = []
+        states = {str(x.get("state")) for x in calls}
+        print(json.dumps({
+            "mediaPercent": int(media.get("percent", 0)),
+            "ringPercent": int(ring.get("percent", 0)),
+            "callPercent": int(voice.get("percent", 50)),
+            "ringerMode": rg["ringerMode"],
+            "vibrateOnRing": rg["vibrateOnRing"],
+            "haptics": rg["haptics"],
+            "inCall": bool(states & ACTIVE_CALL),
+            "ringing": "ringing_in" in states,
+            "muted": bool(media.get("muted", False)),
+        }))
+    elif cmd == "set":
+        params = {"percent": max(0, min(100, int(float(sys.argv[2]))))}
+        if sys.argv[3] in STREAMS:
+            params["stream"] = STREAMS[sys.argv[3]]
+        print(json.dumps(c.call("org.andy.Audio.SetVolume", params)))
+    elif cmd == "ringer":
+        if sys.argv[2] in MODES:
+            c.call("org.andy.Audio.SetRinger", {"mode": sys.argv[2]})
+        print(json.dumps(ringer(c)))
+    elif cmd == "set-ringer":
+        c.call("org.andy.Audio.SetRinger", json.loads(sys.argv[2]))
+        print(json.dumps(ringer(c)))
+PY
+}
+
 if [[ -S "$sock" ]]; then
     case "$action" in
         state|get-json)
-            exec python3 - "$sock" <<'PY' 2>/dev/null
-import json, socket, sys
-def call(sock_path, name, args):
-    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n"
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(2.0)
-    s.connect(sock_path)
-    s.sendall(req.encode())
-    buf = b""
-    while b"\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        buf += chunk
-    s.close()
-    resp = json.loads(buf.decode().splitlines()[0])
-    return resp.get("result", {}).get("structuredContent", {}) or {}
-data = call(sys.argv[1], "phone.volume.adjust", {"action": "get", "stream": "media"})
-print(json.dumps({
-    "mediaPercent": int(data.get("mediaPercent", data.get("percent", 0))),
-    "ringPercent": int(data.get("ringPercent", 0)),
-    "callPercent": int(data.get("callPercent", 50)),
-    "ringerMode": str(data.get("ringerMode", "normal")),
-    "vibrateOnRing": bool(data.get("vibrateOnRing", True)),
-    "haptics": bool(data.get("haptics", True)),
-    "inCall": bool(data.get("inCall", False)),
-    "ringing": bool(data.get("ringing", False)),
-    "muted": bool(data.get("muted", False)),
-}))
-PY
+            audio_py state
+            exit $?
             ;;
         set)
-            pct="${arg2:-0}"
-            stream="${arg3:-media}"
-            exec python3 - "$sock" "$pct" "$stream" <<'PY' 2>/dev/null
-import json, socket, sys
-sock_path, pct, stream = sys.argv[1], int(float(sys.argv[2])), sys.argv[3]
-req = json.dumps({
-    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-    "params": {"name": "phone.volume.adjust", "arguments": {"action": "set", "stream": stream, "percent": pct}},
-}) + "\n"
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.0)
-s.connect(sock_path)
-s.sendall(req.encode())
-buf = b""
-while b"\n" not in buf:
-    chunk = s.recv(4096)
-    if not chunk:
-        break
-    buf += chunk
-s.close()
-resp = json.loads(buf.decode().splitlines()[0])
-print(json.dumps(resp.get("result", {}).get("structuredContent", {}) or {}))
-PY
+            audio_py set "${arg2:-0}" "${arg3:-media}"
+            exit $?
             ;;
         ringer)
-            mode="${arg2:-get}"
-            out=$(python3 - "$sock" "$mode" <<'PY' 2>/dev/null
-import json, socket, sys
-sock_path, mode = sys.argv[1], sys.argv[2]
-tool = "phone.ringer.get" if mode == "get" else "phone.ringer.set"
-args = {} if mode == "get" else {"mode": mode}
-req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\n"
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.0)
-s.connect(sock_path)
-s.sendall(req.encode())
-buf = b""
-while b"\n" not in buf:
-    chunk = s.recv(4096)
-    if not chunk:
-        break
-    buf += chunk
-s.close()
-resp = json.loads(buf.decode().splitlines()[0])
-data = resp.get("result", {}).get("structuredContent", {}) or {}
-print(json.dumps(data))
-PY
-            )
+            out=$(audio_py ringer "${arg2:-get}")
             rmode=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("ringerMode","normal"))' "$out" 2>/dev/null || echo "normal")
             sync_feedbackd "$rmode"
             printf '%s\n' "$out"
@@ -207,27 +209,8 @@ PY
         vibrate)
             val="true"
             [[ "$arg2" == "off" || "$arg2" == "0" || "$arg2" == "false" ]] && val="false"
-            exec python3 - "$sock" "$val" <<'PY' 2>/dev/null
-import json, socket, sys
-sock_path, want = sys.argv[1], (sys.argv[2] == "true")
-req = json.dumps({
-    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-    "params": {"name": "phone.ringer.set", "arguments": {"vibrateOnRing": want, "haptics": want}},
-}) + "\n"
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.0)
-s.connect(sock_path)
-s.sendall(req.encode())
-buf = b""
-while b"\n" not in buf:
-    chunk = s.recv(4096)
-    if not chunk:
-        break
-    buf += chunk
-s.close()
-resp = json.loads(buf.decode().splitlines()[0])
-print(json.dumps(resp.get("result", {}).get("structuredContent", {}) or {}))
-PY
+            audio_py set-ringer "{\"vibrateOnRing\":$val,\"haptics\":$val}"
+            exit $?
             ;;
         dnd)
             cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}"
@@ -237,95 +220,44 @@ PY
                 cur=$("$0" ringer get 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ringerMode","normal"))' 2>/dev/null || echo "normal")
                 [[ "$cur" != "silent" ]] && printf '%s\n' "$cur" > "$save_file"
                 sync_feedbackd silent
-                exec python3 - "$sock" <<'PY' 2>/dev/null
-import json, socket, sys
-req = json.dumps({
-    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-    "params": {"name": "phone.ringer.set", "arguments": {"mode": "silent", "vibrateOnRing": False, "dnd": True}},
-}) + "\n"
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.0)
-s.connect(sys.argv[1])
-s.sendall(req.encode())
-s.recv(4096)
-s.close()
-PY
+                audio_py set-ringer '{"mode":"silent","vibrateOnRing":false,"doNotDisturb":true}' >/dev/null
             else
                 prev="normal"
                 [[ -f "$save_file" ]] && prev=$(tr -d '\r\n' < "$save_file")
                 [[ "$prev" != "normal" && "$prev" != "vibrate" ]] && prev="normal"
                 sync_feedbackd "$prev"
-                exec python3 - "$sock" "$prev" <<'PY' 2>/dev/null
-import json, socket, sys
-req = json.dumps({
-    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-    "params": {"name": "phone.ringer.set", "arguments": {"mode": sys.argv[2], "dnd": False}},
-}) + "\n"
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.0)
-s.connect(sys.argv[1])
-s.sendall(req.encode())
-s.recv(4096)
-s.close()
-PY
+                audio_py set-ringer "{\"mode\":\"$prev\",\"doNotDisturb\":false}" >/dev/null
             fi
+            exit 0
             ;;
     esac
 
-    # Fast zero-python path for hardware Volume Up/Down/Mute keys (~4 ms vs ~40 ms Python startup)
-    if command -v socat >/dev/null 2>&1; then
-        stream_arg="${arg2:-auto}"
-        req="{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"phone.volume.adjust\",\"arguments\":{\"action\":\"${action}\",\"stream\":\"${stream_arg}\"}}}"
-        resp=$(printf '%s\n' "$req" | socat -T 2 - "UNIX-CONNECT:$sock" 2>/dev/null | head -n1 || true)
-        if [[ "$resp" =~ \"percent\":([0-9]+) ]]; then
+    # Hardware Volume Up/Down/Mute keys: one `andy call` (static binary, no Python startup).
+    member="$(stream_member "${arg2:-auto}")"
+    params=""
+    case "$action" in
+        raise|lower|mute|unmute) params="{${member}\"step\":\"$action\"}" ;;
+        mute-toggle)             params="{${member}\"step\":\"toggle_mute\"}" ;;
+        [+-][0-9]*)
+            cur_out=$(andy call org.andy.Audio.GetVolume "{${member%,}}" 2>/dev/null || true)
+            if [[ "$cur_out" =~ \"percent\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+                new=$(( BASH_REMATCH[1] + action ))
+                (( new < 0 )) && new=0
+                (( new > 100 )) && new=100
+                params="{${member}\"percent\":$new}"
+            fi
+            ;;
+    esac
+    if [[ -n "$params" ]]; then
+        resp=$(andy call org.andy.Audio.SetVolume "$params" 2>/dev/null || true)
+        if [[ "$resp" =~ \"percent\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
             pct="${BASH_REMATCH[1]}"
             icon="volume-high"
-            if [[ "$resp" == *'"muted":true'* || "$pct" -eq 0 ]]; then
+            if [[ "$resp" =~ \"muted\"[[:space:]]*:[[:space:]]*true || "$pct" -eq 0 ]]; then
                 icon="volume-muted"
             fi
             exec omarchy-osd -i "$icon" -p "$pct"
         fi
-    fi
-
-    out=$(python3 - "$sock" "$action" "${arg2:-auto}" <<'PY' 2>/dev/null
-import json, socket, sys
-sock_path, action, stream = sys.argv[1], sys.argv[2], sys.argv[3]
-req = json.dumps({
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "tools/call",
-    "params": {"name": "phone.volume.adjust", "arguments": {"action": action, "stream": stream}},
-}) + "\n"
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.0)
-s.connect(sock_path)
-s.sendall(req.encode())
-buf = b""
-while b"\n" not in buf:
-    chunk = s.recv(4096)
-    if not chunk:
-        break
-    buf += chunk
-s.close()
-resp = json.loads(buf.decode().splitlines()[0])
-data = resp.get("result", {}).get("structuredContent", {})
-if not data:
-    for item in resp.get("result", {}).get("content", []):
-        if item.get("type") == "text":
-            try:
-                data = json.loads(item["text"])
-            except Exception:
-                pass
-pct = int(data.get("percent", 0))
-muted = bool(data.get("muted", pct == 0))
-print(f"{pct} {1 if muted else 0}")
-PY
-)
-    if [[ -n "$out" ]]; then
-        read -r pct muted <<< "$out"
-        icon="volume-high"
-        (( muted == 1 || pct == 0 )) && icon="volume-muted"
-        exec omarchy-osd -i "$icon" -p "$pct"
     fi
 fi
 exec /usr/share/omarchy/bin/omarchy-audio-output-volume "$@"
@@ -339,7 +271,6 @@ if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json"
     # `QT_QPA_PLATFORMTHEME=` avoids loading GTK3 + 4 xdg-desktop-portal daemons inside QML).
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
-ANDY_MCP_SOCK=/run/andy/mcp.sock
 LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
@@ -359,7 +290,6 @@ SHENV_EOF
 elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
-ANDY_MCP_SOCK=/run/andy/mcp.sock
 LD_PRELOAD=
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.aarch64.json
 NODEVICE_SELECT=1
@@ -384,7 +314,6 @@ SHENV_EOF
 else
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<'SHENV_EOF'
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
-ANDY_MCP_SOCK=/run/andy/mcp.sock
 QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
 QV4_FORCE_INTERPRETER=1
@@ -486,6 +415,9 @@ exec /usr/local/bin/andy-autorotate.py "$@"
 ROT_EOF
     chmod 0755 "$ROOTFS/usr/local/bin/andy-autorotate"
 fi
+if [[ -f "$PROFILE_DIR/omamobile_varlink.py" ]]; then
+    install -m 0644 "$PROFILE_DIR/omamobile_varlink.py" "$ROOTFS/usr/lib/omamobile/omamobile_varlink.py"
+fi
 if [[ -f "$PROFILE_DIR/andy-omamobile-autoconfig.py" ]]; then
     cp -f "$PROFILE_DIR/andy-omamobile-autoconfig.py" "$ROOTFS/usr/local/bin/andy-omamobile-autoconfig"
     chmod 0755 "$ROOTFS/usr/local/bin/andy-omamobile-autoconfig"
@@ -520,7 +452,7 @@ if [[ -d "$NOTIF_DIR" ]]; then
 fi
 
 # 3. Guard desktop DPMS blanking (`omarchy-brightness-display` & `lock/Service.qml`) when Android
-#    PowerManager + `andy-linuxd` own physical OLED power (`ANDY_RUNTIME_DIR`).
+#    PowerManager + `andy-supervisor` own physical OLED power (`ANDY_RUNTIME_DIR`).
 BRIGHT_BIN="$ROOTFS/usr/share/omarchy/bin/omarchy-brightness-display"
 if [[ -f "$BRIGHT_BIN" ]] && ! grep -q "ANDY_RUNTIME_DIR" "$BRIGHT_BIN"; then
     python3 - "$BRIGHT_BIN" <<'PY' 2>/dev/null || sed -i 's/^if \[\[ \$step == "off" \]\]; then$/if [[ $step == "off" ]]; then\n  [[ -n "${ANDY_RUNTIME_DIR:-}" ]] \&\& exit 0/' "$BRIGHT_BIN"
@@ -1048,7 +980,6 @@ if [[ "$tag" == "omarchy-startup-cover" ]]; then
 fi
 if [[ "$tag" == "omarchy-shell" ]]; then
     export PATH="/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin"
-    export ANDY_MCP_SOCK="${ANDY_MCP_SOCK:-/run/andy/mcp.sock}"
     unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF ANDY_SHARE_QTRHI ANDY_VK_SHARE_DEVICE QSG_RENDER_LOOP VN_DEBUG LD_PRELOAD
     for env_conf in /usr/lib/omamobile/shell-env.d/*.conf; do
         [[ -f "$env_conf" ]] || continue
@@ -1686,37 +1617,23 @@ for _lazy_plug in omamobile.update omamobile.mobilenetwork omamobile.access omam
     done
 done
 
-# 5a-0e. Bridge QuickSettings Location (GPS), NFC, and Hardware Fingerprint tiles to `AndyAgentCore`
-#        MCP tools (`phone.location.{get,set}`, `phone.nfc.{get,set}`, `phone.fingerprint.status`)
-#        when running on `andy` so Android hardware GNSS, NFC, and UDFPS sensor work natively.
+# 5a-0e. Back the QuickSettings Location (GPS), NFC, fingerprint and power-profile tiles with
+#        `org.andy.Location`, `org.andy.Auth` and `org.andy.Power` (Varlink) when running on
+#        `andy`, so Android GNSS, NFC, the fingerprint sensor and battery saver are used directly.
 cat > "$ROOTFS/usr/local/bin/omamobile-gnss" <<'GNSS_EOF'
 #!/usr/bin/env python3
-import json, socket, sys
-
-def mcp_call(tool, args=None):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3.0)
-    s.connect("/run/andy/mcp.sock")
-    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
-    s.sendall((json.dumps(req) + "\n").encode())
-    buf = b""
-    while b"\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        buf += chunk
-    s.close()
-    resp = json.loads(buf.split(b"\n", 1)[0].decode())
-    return (resp.get("result") or {}).get("structuredContent") or {}
+import json, sys
+sys.path.insert(0, "/usr/lib/omamobile")
+from omamobile_varlink import call
 
 cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
 try:
     if cmd == "on":
-        mcp_call("phone.location.set", {"enabled": True})
+        call("org.andy.Location.SetEnabled", {"enabled": True})
     elif cmd == "off":
-        mcp_call("phone.location.set", {"enabled": False})
+        call("org.andy.Location.SetEnabled", {"enabled": False})
     else:
-        st = mcp_call("phone.location.get")
+        st = call("org.andy.Location.GetState").get("state") or {}
         avail = bool(st.get("available"))
         on = bool(st.get("enabled"))
         print(json.dumps({
@@ -1731,28 +1648,14 @@ chmod 0755 "$ROOTFS/usr/local/bin/omamobile-gnss"
 
 cat > "$ROOTFS/usr/local/bin/omamobile-fp-enroll" <<'FP_EOF'
 #!/usr/bin/env python3
-import json, socket, sys
-
-def mcp_call(tool, args=None):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3.0)
-    s.connect("/run/andy/mcp.sock")
-    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
-    s.sendall((json.dumps(req) + "\n").encode())
-    buf = b""
-    while b"\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        buf += chunk
-    s.close()
-    resp = json.loads(buf.split(b"\n", 1)[0].decode())
-    return (resp.get("result") or {}).get("structuredContent") or {}
+import json, sys
+sys.path.insert(0, "/usr/lib/omamobile")
+from omamobile_varlink import call
 
 try:
-    st = mcp_call("phone.fingerprint.status")
-    if st.get("available"):
-        n = int(st.get("count") or 0)
+    bio = call("org.andy.Auth.GetBiometrics").get("biometrics") or {}
+    if bio.get("available"):
+        n = int(bio.get("enrolled") or 0)
         print(json.dumps({"event": "fingers", "fingers": [f"finger-{i+1}" for i in range(n)]}))
         sys.exit(0)
 except Exception:
@@ -1763,30 +1666,16 @@ chmod 0755 "$ROOTFS/usr/local/bin/omamobile-fp-enroll"
 
 cat > "$ROOTFS/usr/local/bin/powerprofilesctl" <<'PP_EOF'
 #!/usr/bin/env python3
-import json, socket, sys
-
-def mcp_call(tool, args=None):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3.0)
-    s.connect("/run/andy/mcp.sock")
-    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
-    s.sendall((json.dumps(req) + "\n").encode())
-    buf = b""
-    while b"\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        buf += chunk
-    s.close()
-    resp = json.loads(buf.split(b"\n", 1)[0].decode())
-    return (resp.get("result") or {}).get("structuredContent") or {}
+import sys
+sys.path.insert(0, "/usr/lib/omamobile")
+from omamobile_varlink import call
 
 cmd = sys.argv[1] if len(sys.argv) > 1 else "get"
 try:
     if cmd == "set" and len(sys.argv) > 2:
-        mcp_call("phone.powersave.set", {"enabled": sys.argv[2] == "power-saver"})
+        call("org.andy.Power.SetPowerSave", {"enabled": sys.argv[2] == "power-saver"})
     else:
-        st = mcp_call("phone.powersave.get")
+        st = call("org.andy.Power.GetPowerSave")
         print("power-saver" if st.get("enabled") else "balanced")
 except Exception:
     sys.exit(1)
@@ -2273,19 +2162,19 @@ for srel in \
     fi
 done
 
-# 5b. Wire omamobile QuickSettings tiles (Mobile Data, Hotspot, Airplane mode) and Mobile Network
-#     settings page (`omamobile.mobilenetwork`) to generic `andy` Layer 2 CLI (`andy modem`, `andy airplane`, `nmcli`).
+# 5b. Wire omamobile QuickSettings tiles (Mobile Data, Hotspot, Airplane mode) and the Mobile Network
+#     settings page (`omamobile.mobilenetwork`) to `org.andy.Telephony` / `org.andy.Nfc` (Varlink via
+#     `andy call` and `omamobile_varlink`) and `nmcli`.
 cat > "$ROOTFS/usr/local/bin/omamobile-sit" <<'SIT_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+bool() { [[ "${1:-on}" == "off" || "${1:-on}" == "0" || "${1:-on}" == "false" ]] && echo false || echo true; }
 case "${1:-}" in
     data)
-        want="${2:-on}"
-        exec andy modem data "$want" >/dev/null
+        exec andy call org.andy.Telephony.SetMobileData "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
         ;;
     roaming)
-        want="${2:-on}"
-        exec andy modem roaming "$want" >/dev/null
+        exec andy call org.andy.Telephony.SetDataRoaming "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
         ;;
     *)
         exit 0
@@ -2297,46 +2186,48 @@ chmod 0755 "$ROOTFS/usr/local/bin/omamobile-sit"
 cat > "$ROOTFS/usr/local/bin/omamobile-mobile-network" <<'MNET_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+bool() { [[ "${1:-on}" == "off" || "${1:-on}" == "0" || "${1:-on}" == "false" ]] && echo false || echo true; }
 cmd="${1:-status}"
 case "$cmd" in
     data)
-        exec andy modem data "${2:-on}" >/dev/null
+        exec andy call org.andy.Telephony.SetMobileData "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
         ;;
     roaming)
-        exec andy modem roaming "${2:-on}" >/dev/null
+        exec andy call org.andy.Telephony.SetDataRoaming "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
         ;;
     modem)
         # On andy, the cellular modem runs on stock Android RIL; toggling maps to airplane mode inverse.
-        if [[ "${2:-on}" == "off" ]]; then
-            exec andy airplane on >/dev/null
+        if [[ "$(bool "${2:-on}")" == "false" ]]; then
+            exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":true}' >/dev/null
         else
-            exec andy airplane off >/dev/null
+            exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":false}' >/dev/null
         fi
         ;;
     apn|attach-apn)
         exit 0
         ;;
     status|*)
-        raw="$(andy modem status 2>/dev/null || echo '{}')"
-        python3 - "$raw" <<'PY'
+        python3 - <<'PY'
 import json, sys
+sys.path.insert(0, "/usr/lib/omamobile")
 try:
-    m = json.loads(sys.argv[1]).get("result", {}).get("structuredContent", {}) or {}
+    from omamobile_varlink import call
+    m = call("org.andy.Telephony.GetState").get("state") or {}
 except Exception:
     m = {}
+present = bool(m.get("present", False))
 sim_ready = bool(m.get("simReady"))
-sim_absent = bool(m.get("simAbsent"))
-registered = bool(m.get("registered"))
-data_en = bool(m.get("dataEnabled", m.get("dataConnected")))
-data_up = bool(m.get("dataConnected"))
-roam_allow = bool(m.get("roamingAllowed", True))
-roam_now = bool(m.get("roamingNow", False))
+reg_state = str(m.get("registration") or "unknown")
+registered = reg_state in ("home", "roaming")
+roam_now = reg_state == "roaming"
+data_en = bool(m.get("mobileData"))
+roam_allow = bool(m.get("dataRoaming", True))
 airplane = bool(m.get("airplaneMode", False))
 op = str(m.get("operatorName") or "")
-tech = str(m.get("tech") or "")
-sig = int(m.get("signalStrength") or 0)
-reg = "roaming" if (registered and roam_now) else ("home" if registered else ("not-registered" if airplane else "searching"))
-sim_state = "absent" if sim_absent else ("ready" if sim_ready else "unknown")
+tech = str(m.get("accessTechnology") or "")
+sig = int(m.get("signalQuality") or 0)
+reg = "roaming" if roam_now else ("home" if registered else ("not-registered" if airplane else "searching"))
+sim_state = "ready" if sim_ready else ("absent" if m and not present else "unknown")
 out = {
     "installed": True,
     "running": not airplane,
@@ -2346,7 +2237,7 @@ out = {
     "registration": reg,
     "signal": sig if registered else -1,
     "sim": {"state": sim_state, "pin_lock": "off"},
-    "data": {"available": True, "enabled": data_en, "up": data_up},
+    "data": {"available": True, "enabled": data_en, "up": data_en and registered},
     "roaming": {"allowed": roam_allow, "now": roam_now},
     "apn": {"in_use": "carrier-default", "source": "carrier-database", "configured": "auto", "attach_source": "same"},
     "modem": {"available": True, "enabled": not airplane, "running": not airplane, "started": True, "provisioned": True, "restart_needed": False, "sleep_blocked": False},
@@ -2362,46 +2253,36 @@ cat > "$ROOTFS/usr/local/bin/rfkill" <<'RFK_EOF'
 #!/usr/bin/env bash
 # Generic `rfkill` adapter for `omamobile.quicksettings` Airplane mode + NFC tiles backed by `andy`.
 set -euo pipefail
-_nfc_mcp() {
-    python3 - "$1" "${2:-}" <<'PY' 2>/dev/null || true
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(2.5)
-s.connect("/run/andy/mcp.sock")
-tool = sys.argv[1]
-args = {"enabled": sys.argv[2] == "true"} if sys.argv[2] else {}
-req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
-s.sendall((json.dumps(req) + "\n").encode())
-buf = b""
-while b"\n" not in buf:
-    c = s.recv(4096)
-    if not c: break
-    buf += c
-s.close()
-st = (json.loads(buf.split(b"\n", 1)[0].decode()).get("result") or {}).get("structuredContent") or {}
-if tool == "phone.nfc.get" and st.get("available"):
-    print("nfc " + ("unblocked" if st.get("enabled") else "blocked"))
-PY
-}
 case "${1:-}" in
     block)
-        [[ "${2:-}" == "wlan" ]] && exec andy airplane on >/dev/null
-        [[ "${2:-}" == "nfc" ]] && { _nfc_mcp phone.nfc.set false; exit 0; }
+        [[ "${2:-}" == "wlan" ]] && exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":true}' >/dev/null
+        [[ "${2:-}" == "nfc" ]] && { andy call org.andy.Nfc.SetEnabled '{"enabled":false}' >/dev/null 2>&1 || true; exit 0; }
         exit 0
         ;;
     unblock)
-        [[ "${2:-}" == "wlan" ]] && exec andy airplane off >/dev/null
-        [[ "${2:-}" == "nfc" ]] && { _nfc_mcp phone.nfc.set true; exit 0; }
+        [[ "${2:-}" == "wlan" ]] && exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":false}' >/dev/null
+        [[ "${2:-}" == "nfc" ]] && { andy call org.andy.Nfc.SetEnabled '{"enabled":true}' >/dev/null 2>&1 || true; exit 0; }
         exit 0
         ;;
     *)
-        raw="$(andy modem status 2>/dev/null || echo '{}')"
-        state="unblocked"
-        if echo "$raw" | grep -q '"airplaneMode": true'; then
-            state="blocked"
-        fi
-        printf 'wlan %s\nbluetooth %s\nwwan %s\n' "$state" "$state" "$state"
-        _nfc_mcp phone.nfc.get
+        python3 - <<'PY' 2>/dev/null || printf 'wlan unblocked\nbluetooth unblocked\nwwan unblocked\n'
+import sys
+sys.path.insert(0, "/usr/lib/omamobile")
+from omamobile_varlink import Connection
+with Connection() as c:
+    try:
+        airplane = bool((c.call("org.andy.Telephony.GetState").get("state") or {}).get("airplaneMode"))
+    except Exception:
+        airplane = False
+    state = "blocked" if airplane else "unblocked"
+    print(f"wlan {state}\nbluetooth {state}\nwwan {state}")
+    try:
+        nfc = c.call("org.andy.Nfc.GetState")
+        if nfc.get("available"):
+            print("nfc " + ("unblocked" if nfc.get("enabled") else "blocked"))
+    except Exception:
+        pass
+PY
         ;;
 esac
 RFK_EOF

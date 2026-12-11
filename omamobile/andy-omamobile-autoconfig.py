@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Runtime hardware-to-omamobile config generator (`andy hardware info` -> Hyprland/shell/omacam).
+"""Runtime hardware-to-omamobile config generator (`org.andy.System.GetHardware` -> Hyprland/shell/omacam).
 
-Reads raw physical display geometry and Camera2 sensor metadata exported by
-`AndyAgentCore` (`phone.hardware.info` via `andy hardware info`) and generates:
+Reads physical display geometry and camera metadata from the `andy` framework
+(`org.andy.System.GetHardware`, cameras from `org.andy.Camera.List` when the
+hardware reply carries no camera list) over Varlink and generates:
   - `~/.config/andy/display.lua`       (Hyprland monitor rule scaled to 480 px design width)
   - `~/.config/omarchy/shell.toml`     (top bar height centered on front camera cutout)
   - `~/.config/omamobile/bar-cutout.json` (horizontal insets clearing rounded OLED corners)
   - `~/.config/omacam/lenses.toml`     (`libcamera` `/andy/camera/<id>` lens table)
 
-Zero hardcoded per-phone presets: any Android phone running `andy` automatically
-gets exact display scaling, cutout clearance, and camera lens mapping on first boot.
+No per-phone presets: any Android phone running `andy` gets display scaling,
+cutout clearance and camera lens mapping on first boot. When the framework
+reports no display geometry, nothing is written and the exit status is 1, so a
+device preset from `devices/<codename>/` stays in effect.
 """
 import argparse
 import json
 import os
-import subprocess
 import sys
 
 
@@ -23,25 +25,29 @@ DESIGN_WIDTH_PX = 480.0
 
 
 def unwrap_hardware_info(payload):
-    """Accept either raw hardware info dict or an MCP JSON-RPC response envelope."""
+    """Accept a raw hardware dict or the `org.andy.System.GetHardware` reply parameters."""
     if not isinstance(payload, dict):
         raise ValueError("hardware info payload must be a JSON object")
-    if "display" in payload or "cameras" in payload:
-        return payload
-    res = payload.get("result")
-    if isinstance(res, dict):
-        sc = res.get("structuredContent")
-        if isinstance(sc, dict):
-            return sc
-        for item in res.get("content", []):
-            if isinstance(item, dict) and item.get("type") == "text":
-                try:
-                    parsed = json.loads(item["text"])
-                    if isinstance(parsed, dict):
-                        return parsed
-                except json.JSONDecodeError:
-                    pass
-    raise ValueError("could not locate display/cameras hardware info in payload")
+    hw = payload.get("hardware") if isinstance(payload.get("hardware"), dict) else payload
+    if not isinstance(hw.get("display"), dict) or not hw["display"].get("widthPx"):
+        raise ValueError("hardware info carries no display geometry (display.widthPx)")
+    return hw
+
+
+def camera_info_to_lens(info):
+    """Map an `org.andy.Camera.CameraInfo` record onto the lens fields used below."""
+    facing = str(info.get("facing") or "back")
+    cam = {
+        "id": str(info.get("id", "0")),
+        "facing": facing,
+        "role": str(info.get("role") or ("front" if facing == "front" else "main")),
+        "maxWidth": info.get("maxWidth"),
+        "maxHeight": info.get("maxHeight"),
+    }
+    for key in ("libcameraId", "focalLengthMm", "aperture", "autofocus", "modes"):
+        if key in info:
+            cam[key] = info[key]
+    return cam
 
 
 def compute_display_config(display):
@@ -207,10 +213,16 @@ def render_lenses_toml(device_name, cameras):
 
 
 def query_live_hardware_info():
-    r = subprocess.run(["andy", "hardware", "info"], capture_output=True, text=True, timeout=5)
-    if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError(f"andy hardware info failed (rc={r.returncode}): {r.stderr.strip()}")
-    return unwrap_hardware_info(json.loads(r.stdout))
+    sys.path.insert(0, "/usr/lib/omamobile")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from omamobile_varlink import Connection
+
+    with Connection() as conn:
+        hw = unwrap_hardware_info(conn.call("org.andy.System.GetHardware"))
+        if not isinstance(hw.get("cameras"), list):
+            cams = conn.call("org.andy.Camera.List").get("cameras") or []
+            hw = dict(hw, cameras=[camera_info_to_lens(c) for c in cams])
+    return hw
 
 
 def write_text(path, content):
@@ -243,17 +255,21 @@ def apply_autoconfig(hw_info, home_dir, system_cutout_path=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Generate omamobile configs from live andy hardware info.")
-    ap.add_argument("--input", help="Read hardware info JSON from file instead of invoking `andy hardware info`")
+    ap.add_argument("--input", help="Read hardware info JSON (raw or org.andy.System.GetHardware reply) from file instead of the framework")
     ap.add_argument("--home", default=os.path.expanduser("~"), help="Target home directory")
     ap.add_argument("--system-cutout", default="/usr/share/omamobile/shell/bar-cutout.json",
                     help="Optional system bar-cutout.json path updated when writable")
     args = ap.parse_args(argv)
 
-    if args.input:
-        with open(args.input, "r", encoding="utf-8") as f:
-            hw_info = unwrap_hardware_info(json.load(f))
-    else:
-        hw_info = query_live_hardware_info()
+    try:
+        if args.input:
+            with open(args.input, "r", encoding="utf-8") as f:
+                hw_info = unwrap_hardware_info(json.load(f))
+        else:
+            hw_info = query_live_hardware_info()
+    except Exception as e:  # socket, Varlink error reply or missing geometry
+        print(f"andy-omamobile-autoconfig: {e}", file=sys.stderr)
+        return 1
 
     apply_autoconfig(hw_info, args.home, system_cutout_path=args.system_cutout)
     return 0

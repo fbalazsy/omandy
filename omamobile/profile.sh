@@ -32,10 +32,10 @@ if [[ "${ANDY_SESSION:-auto}" == "auto" ]]; then
 fi
 
 if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
-    # Auto-generate per-device display/cutout/camera configs once from live AndyBridge hardware info
+    # Auto-generate per-device display/cutout/camera configs once from live `org.andy.System.GetHardware`
     # (skip Python startup on subsequent boots once generated).
     if [[ ! -f "$HOME/.config/andy/display.lua" || ! -f "$HOME/.config/omamobile/bar-cutout.json" ]]; then
-        if [[ -S "${ANDY_MCP_SOCK:-/run/andy/mcp.sock}" ]] && command -v andy-omamobile-autoconfig >/dev/null 2>&1; then
+        if [[ -S /run/andy/org.andy.Framework ]] && command -v andy-omamobile-autoconfig >/dev/null 2>&1; then
             andy-omamobile-autoconfig >/dev/null 2>&1 || true
         fi
     fi
@@ -63,7 +63,7 @@ if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
         fi
     fi
 
-    # Android PowerManager + andy-linuxd cgroup.freeze own physical OLED power. Prevent
+    # Android PowerManager + andy-supervisor cgroup.freeze own physical OLED power. Prevent
     # omarchy-shell's 5s desktop blank helper from issuing `hyprctl dispatch dpms disable`
     # while the physical OLED is awake.
     if [[ ! -x "$HOME/.local/bin/omarchy-brightness-display" && -x /usr/share/omarchy/bin/omarchy-brightness-display ]]; then

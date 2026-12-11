@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# `omamobile` profile (`andy` + `omamobile`) screen power hook invoked by `andy-linuxd` inside the container
+# `omamobile` profile (`andy` + `omamobile`) screen power hook invoked by `andy-supervisor` inside the container
 # mount namespace right before freezing (`lock`) and right after thawing (`wake`).
 set -euo pipefail
 
