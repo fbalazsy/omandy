@@ -544,6 +544,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.home/TogglesWidget.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.home/TogglesWidget.qml" \
     "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.quicksettings/QuickSettings.qml" \
     "usr/share/omamobile/shell/plugins/omamobile.mobilenetwork/MobileNetwork.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.mobilenetwork/MobileNetwork.qml" \
@@ -552,7 +553,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v4" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v7" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -579,7 +580,7 @@ t = t.replace(
     'onTriggered: var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true")',
     'onTriggered: { var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
 )
-# 3. Launcher.qml: synchronous in-process `lockCheck` + `Hyprland.dispatch` + responsive `HomeSwipe`
+# 3. Launcher.qml: synchronous in-process `lockCheck` + `Hyprland.dispatch` + instant App Switcher swipe
 if p.name == "Launcher.qml":
     t = t.replace(
         'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \\"empty\\" })"])',
@@ -589,20 +590,40 @@ if p.name == "Launcher.qml":
         'if (!lockCheck.running) lockCheck.running = true',
         '{ var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
     )
-    t = t.replace(
-        'if (swipeY < -120) {',
-        'if (swipeY < -85) {',
-    )
+    # Home dock swipe-up: fire Switcher immediately at -24 dp during drag instead of waiting for finger lift
+    old_dock_swipe = '''          property real swipeY: 0
+          onActiveTranslationChanged: swipeY = activeTranslation.y
+          onActiveChanged: {
+            if (active) swipeY = 0
+            // Through the CLI, like Omarchy's background does: a plugin may
+            // only summon panels it owns, and the switcher is its own plugin.
+            else if (swipeY < -24)
+              Commons.IpcRegistry.call("shell", "summon", ["omamobile.switcher", "{}"])
+          }'''
+    new_dock_swipe = '''          property real swipeY: 0
+          property bool fired: false
+          onActiveTranslationChanged: {
+            swipeY = activeTranslation.y
+            if (!fired && swipeY < -24) {
+              fired = true
+              Commons.IpcRegistry.call("shell", "summon", ["omamobile.switcher", "{}"])
+            }
+          }
+          onActiveChanged: {
+            if (active) { swipeY = 0; fired = false }
+          }'''
+    t = t.replace(old_dock_swipe, new_dock_swipe, 1)
+    # In-app bottom pill swipe-up: instant trigger at -55 dp (~124 px) and 90 ms hold (no 120 Hz jitter reset)
+    t = t.replace('if (swipeY < -120) {', 'if (swipeY < -55) {')
+    t = t.replace('if (swipeY < -85) {', 'if (swipeY < -55) {')
     t = t.replace(
         '} else if (swipeY < -24) {\n          hold.restart()',
         '} else if (swipeY < -24) {\n          if (!hold.running) hold.start()',
     )
-    t = t.replace(
-        '    Timer {\n      id: hold\n      interval: 350',
-        '    Timer {\n      id: hold\n      interval: 180',
-    )
+    t = t.replace('    Timer {\n      id: hold\n      interval: 350', '    Timer {\n      id: hold\n      interval: 90')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 90')
 
-# 3b. Switcher.qml: in-process `Hyprland.dispatch` (zero `hyprctl` fork+exec on Home / Close All)
+# 3b. Switcher.qml: in-process `Hyprland.dispatch` + snappy 100ms card snap & cacheBuffer
 if p.name == "Switcher.qml":
     t = t.replace(
         'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \\"empty\\" })"])',
@@ -612,6 +633,7 @@ if p.name == "Switcher.qml":
         'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })"])',
         'Hyprland.dispatch("hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })")',
     )
+    t = t.replace('highlightMoveDuration: 180', 'highlightMoveDuration: 100\n      cacheBuffer: Math.max(400, width * 2)')
 
 # 3c. Home.qml: disable 2s `/sys/class/backlight/*/bl_power` polling timer when Android owns OLED power
 if p.name == "Home.qml":
@@ -629,6 +651,11 @@ if p.name == "Call.qml":
 
 # 5. QuickSettings.qml: in-process DND toggle/refresh + in-process Clear All notifications
 if p.name == "QuickSettings.qml":
+    t = t.replace(
+        'Commons.IpcRegistry.call("shell", "summon", ["omamobile.fingerprint", "{\\"page\\":\\"enroll\\"}"])',
+        'Quickshell.execDetached(["andy-app-window", "com.android.settings"])',
+    )
+    t = t.replace('["rfkill",', '["/usr/local/bin/rfkill",')
     t = t.replace(
         '      dndProc.command = ["qs", "ipc", "-p", Quickshell.shellDir, "call", "notifications", "setDnd", enabled ? "on" : "off"]\n      dndProc.running = true',
         '      Commons.IpcRegistry.call("notifications", "setDnd", [enabled ? "on" : "off"])',
@@ -676,7 +703,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v4\n" + t)
+    p.write_text("// andy-ipc-inproc-v7\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
@@ -732,6 +759,124 @@ p.write_text(json.dumps(d, indent=2) + "\n")
 PY
     chown "$TARGET_UID:$TARGET_GID" "$SHELL_JSON" 2>/dev/null || true
 fi
+
+# 5a-0e. Bridge QuickSettings Location (GPS), NFC, and Hardware Fingerprint tiles to `AndyAgentCore`
+#        MCP tools (`phone.location.{get,set}`, `phone.nfc.{get,set}`, `phone.fingerprint.status`)
+#        when running on `andy` so Android hardware GNSS, NFC, and UDFPS sensor work natively.
+cat > "$ROOTFS/usr/local/bin/omamobile-gnss" <<'GNSS_EOF'
+#!/usr/bin/env python3
+import json, socket, sys
+
+def mcp_call(tool, args=None):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3.0)
+    s.connect("/run/andy/mcp.sock")
+    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
+    s.sendall((json.dumps(req) + "\n").encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    resp = json.loads(buf.split(b"\n", 1)[0].decode())
+    return (resp.get("result") or {}).get("structuredContent") or {}
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+try:
+    if cmd == "on":
+        mcp_call("phone.location.set", {"enabled": True})
+    elif cmd == "off":
+        mcp_call("phone.location.set", {"enabled": False})
+    else:
+        st = mcp_call("phone.location.get")
+        avail = bool(st.get("available"))
+        on = bool(st.get("enabled"))
+        print(json.dumps({
+            "installed": avail,
+            "location": "on" if on else "off",
+            "running": "yes" if (avail and on) else "no",
+        }))
+except Exception:
+    print(json.dumps({"installed": False, "location": "off", "running": "no"}))
+GNSS_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/omamobile-gnss"
+
+cat > "$ROOTFS/usr/local/bin/rfkill" <<'RFK_EOF'
+#!/usr/bin/env python3
+import json, os, socket, subprocess, sys
+
+def mcp_call(tool, args=None):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3.0)
+    s.connect("/run/andy/mcp.sock")
+    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
+    s.sendall((json.dumps(req) + "\n").encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    resp = json.loads(buf.split(b"\n", 1)[0].decode())
+    return (resp.get("result") or {}).get("structuredContent") or {}
+
+args = sys.argv[1:]
+if len(args) >= 2 and args[0] in ("block", "unblock") and args[1] == "nfc":
+    try:
+        mcp_call("phone.nfc.set", {"enabled": args[0] == "unblock"})
+        sys.exit(0)
+    except Exception:
+        sys.exit(1)
+
+if any(a in ("-rn", "-n", "-o", "list") for a in args) or not args:
+    try:
+        st = mcp_call("phone.nfc.get")
+        if st.get("available"):
+            print("nfc " + ("unblocked" if st.get("enabled") else "blocked"))
+            sys.exit(0)
+    except Exception:
+        pass
+
+if os.path.exists("/usr/bin/rfkill"):
+    os.execv("/usr/bin/rfkill", ["/usr/bin/rfkill"] + args)
+sys.exit(0)
+RFK_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/rfkill"
+
+cat > "$ROOTFS/usr/local/bin/omamobile-fp-enroll" <<'FP_EOF'
+#!/usr/bin/env python3
+import json, socket, sys
+
+def mcp_call(tool, args=None):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3.0)
+    s.connect("/run/andy/mcp.sock")
+    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
+    s.sendall((json.dumps(req) + "\n").encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    resp = json.loads(buf.split(b"\n", 1)[0].decode())
+    return (resp.get("result") or {}).get("structuredContent") or {}
+
+try:
+    st = mcp_call("phone.fingerprint.status")
+    if st.get("available"):
+        n = int(st.get("count") or 0)
+        print(json.dumps({"event": "fingers", "fingers": [f"finger-{i+1}" for i in range(n)]}))
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+FP_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/omamobile-fp-enroll"
 
 # 5a-1b. Flush one extra QSG swap after PanelWindow orientation resize (`virpipe` EGL reallocates
 #        the wl_egl_window backbuffer on the next swap; static bars/docks would otherwise stay at
