@@ -283,7 +283,7 @@ if command -v omamobile-setup-user >/dev/null 2>&1; then
     omamobile-setup-user || echo "warn: omamobile-setup-user returned non-zero, continuing"
 fi
 
-# Apply default Kanagawa theme when available, and tune reference 1080x2412 @ 2.25x (480x1072 logical)
+# Apply default Kanagawa theme when available
 OMARCHY_THEME_HEADLESS=1 omarchy-theme-set "Kanagawa" || true
 if [[ -f /home/andy/.config/hypr/monitors.lua ]]; then
     sed -i 's/^local omarchy_monitor_scale = .*/local omarchy_monitor_scale = 2.25/' /home/andy/.config/hypr/monitors.lua
@@ -416,9 +416,12 @@ sudo chmod 0644 "$ROOTFS/etc/pam.d/andy-auth"
 sudo install -m 0755 "$ANDY_REPO_DIR/shell/andy-session.sh" "$ROOTFS/usr/local/bin/andy-session"
 sudo install -m 0755 "$SCRIPT_DIR/omamobile-session.sh" "$ROOTFS/usr/local/bin/omamobile-session"
 sudo install -m 0644 "$SCRIPT_DIR/device.lua" "$ROOTFS/etc/andy/profiles/omamobile/device.lua"
-sudo install -m 0644 "$SCRIPT_DIR/bar-cutout.json" "$ROOTFS/etc/andy/profiles/omamobile/bar-cutout.json"
-sudo install -m 0644 "$SCRIPT_DIR/shell.toml" "$ROOTFS/etc/andy/profiles/omamobile/shell.toml"
 sudo install -m 0644 "$SCRIPT_DIR/lenses.example.toml" "$ROOTFS/etc/andy/profiles/omamobile/lenses.example.toml"
+for opt_cfg in display.lua bar-cutout.json shell.toml lenses.toml; do
+    if [[ -f "$SCRIPT_DIR/$opt_cfg" ]]; then
+        sudo install -m 0644 "$SCRIPT_DIR/$opt_cfg" "$ROOTFS/etc/andy/profiles/omamobile/$opt_cfg"
+    fi
+done
 sudo install -m 0755 "$SCRIPT_DIR/profile.sh" "$ROOTFS/etc/andy/profiles/omamobile/profile.sh"
 sudo install -m 0755 "$SCRIPT_DIR/screen-hook.sh" "$ROOTFS/etc/andy/profiles/omamobile/screen-hook.sh"
 sudo install -m 0755 "$SCRIPT_DIR/rootfs-sync.sh" "$ROOTFS/etc/andy/profiles/omamobile/rootfs-sync.sh"

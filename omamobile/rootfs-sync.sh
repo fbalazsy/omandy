@@ -148,18 +148,26 @@ SHENV_EOF
 fi
 chmod 0644 "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf"
 
-# Ensure Hyprland locks to the display's native high refresh rate (120 Hz on reference hardware) instead of
-# downgrading to 60 Hz when monitors.lua loads after omamobile's device.lua.
+# Optional per-device display mode override (`ANDY_DISPLAY_MODE`, e.g. "1080x2400@120")
+# when `monitors.lua` loads after `device.lua`.
 MON_LUA="$ROOTFS/home/andy/.config/hypr/monitors.lua"
 if [[ -f "$MON_LUA" ]]; then
-    sed -i -E 's/mode = "(preferred|highrr)"/mode = "1080x2412@120"/g; s/output = ""/output = "WAYLAND-1"/g' "$MON_LUA"
+    if [[ -n "${ANDY_DISPLAY_MODE:-}" ]]; then
+        sed -i -E "s/mode = \"(preferred|highrr)\"/mode = \"${ANDY_DISPLAY_MODE}\"/g; s/output = \"\"/output = \"WAYLAND-1\"/g" "$MON_LUA"
+    else
+        sed -i -E 's/output = ""/output = "WAYLAND-1"/g' "$MON_LUA"
+    fi
     chown "$TARGET_UID:$TARGET_GID" "$MON_LUA" 2>/dev/null || true
 fi
 
-# 1. Install `omamobile` profile Hyprland device hook, top-bar corner cutout, and screen lock/wake hook.
+# 1. Install `omamobile` Hyprland device hook, optional per-device cutout/geometry files, and screen hook.
 if [[ -f "$PROFILE_DIR/device.lua" ]]; then
     cp -f "$PROFILE_DIR/device.lua" "$ROOTFS/usr/share/omamobile/hypr/device.lua"
     chmod 0644 "$ROOTFS/usr/share/omamobile/hypr/device.lua"
+fi
+if [[ -f "$PROFILE_DIR/display.lua" ]]; then
+    cp -f "$PROFILE_DIR/display.lua" "$ROOTFS/etc/andy/display.lua"
+    chmod 0644 "$ROOTFS/etc/andy/display.lua"
 fi
 if [[ -f "$PROFILE_DIR/bar-cutout.json" ]]; then
     cp -f "$PROFILE_DIR/bar-cutout.json" "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
@@ -356,8 +364,8 @@ if [[ -d "$ROOTFS/home/andy" && ! -f "$ROOTFS/home/andy/.local/state/omarchy/don
     chown -R "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local/state/omarchy" 2>/dev/null || true
 fi
 
-# 4. Keep Glance wallpaper razor-sharp at native 1080x2412 and smoothly crossfade (`opacity: root.pinOpacity`)
-#    to a native full-resolution Adreno 730 blur behind the PIN pad (no downscaled layer.textureSize cache).
+# 4. Keep Glance wallpaper razor-sharp at native resolution and smoothly crossfade (`opacity: root.pinOpacity`)
+#    to a native full-resolution GPU blur behind the PIN pad (no downscaled layer.textureSize cache).
 LOCK_VIEW="$ROOTFS/usr/share/omarchy/shell/plugins/lock/LockView.qml"
 if [[ -f "$LOCK_VIEW" ]]; then
     if ! grep -q "opacity: root.pinOpacity" "$LOCK_VIEW"; then
@@ -432,15 +440,16 @@ exec "$@" >>"$log_file" 2>&1
 SYSCAT_EOF
 chmod 0755 "$ROOTFS/usr/local/bin/systemd-cat"
 
-# 5. Clear reference phone bottom rounded OLED corners (`bottomCornerInset: 22`), pre-cache
-#    App Library GridView delegates (`cacheBuffer: 4000`) for zero-stutter scrolling.
+# 5. Optional bottom rounded-corner inset (`ANDY_BOTTOM_CORNER_INSET`, default 0 = unmodified upstream)
+#    and App Library GridView delegate pre-cache (`cacheBuffer: 4000`) for zero-stutter scrolling.
+BOTTOM_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}"
 for rel in \
     "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml" \
     "usr/share/omarchy/shell/plugins/omamobile.launcher/Launcher.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.launcher/Launcher.qml"; do
     lp="$ROOTFS/$rel"
-    if [[ -f "$lp" ]] && ! grep -q "bottomCornerInset" "$lp"; then
-        sed -i 's/readonly property int dockHeight: inputHeight + Style\.spacing\.xxl \* 2/readonly property int bottomCornerInset: 22\n  readonly property int dockHeight: inputHeight + Style.spacing.xxl * 2 + bottomCornerInset/' "$lp"
+    if [[ "$BOTTOM_INSET" =~ ^[1-9][0-9]*$ && -f "$lp" ]] && ! grep -q "bottomCornerInset" "$lp"; then
+        sed -i "s/readonly property int dockHeight: inputHeight + Style\\.spacing\\.xxl \\* 2/readonly property int bottomCornerInset: ${BOTTOM_INSET}\\n  readonly property int dockHeight: inputHeight + Style.spacing.xxl * 2 + bottomCornerInset/" "$lp"
         sed -i '/SearchPill {/{N;N;s/SearchPill {\n *anchors\.fill: parent\n *anchors\.margins: Style\.spacing\.xxl/SearchPill {\n          anchors.fill: parent\n          anchors.margins: Style.spacing.xxl\n          anchors.bottomMargin: Style.spacing.xxl + root.bottomCornerInset/}' "$lp"
         sed -i '/id: input$/{N;N;s/id: input\n *anchors\.fill: parent\n *anchors\.margins: Style\.spacing\.xxl/id: input\n          anchors.fill: parent\n          anchors.margins: Style.spacing.xxl\n          anchors.bottomMargin: Style.spacing.xxl + root.bottomCornerInset/}' "$lp"
     fi
@@ -453,7 +462,7 @@ for rel in \
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
     # Prevent `gesturePrepare()` (`root.warm = true` for 600ms on every Home screen touch) from ticking
-    # the off-screen 1080x2412 `omamobile-launcher` PanelWindow (`root.progress === 0`) during horizontal
+    # the off-screen `omamobile-launcher` PanelWindow (`root.progress === 0`) during horizontal
     # HomePager app scrolling, eliminating 10 MB/frame redundant VirGL readbacks and scroll stalls.
     if [[ -f "$lp" ]] && grep -q "running: root\.warm || root\.fingerOnDrawer || settle\.running" "$lp"; then
         sed -i 's/running: root\.warm || root\.fingerOnDrawer || settle\.running/running: (root.fingerOnDrawer \&\& root.progress > 0) || settle.running/' "$lp"
@@ -934,7 +943,7 @@ FF_CFG_EOF
 fi
 
 # 7b. Allow `omarchy-launch-webapp` (both `/usr/bin/omarchy-launch-webapp` and `/usr/share/omarchy/bin/omarchy-launch-webapp`)
-#     and `uwsm-app` GPU env isolation to fall back cleanly to 120 Hz Adreno 730 Turnip+Zink Firefox
+#     and `uwsm-app` GPU env isolation to fall back cleanly to hardware-accelerated Firefox
 #     on mobile ARM64 where Chromium is omitted. Never follow symlinks outside `$ROOTFS`.
 for WEBAPP_BIN in \
     "$ROOTFS/usr/bin/omarchy-launch-webapp" \
@@ -1019,7 +1028,7 @@ UW_EOF
     chmod 0755 "$UWSM_SHIM"
 fi
 
-# 8. Seed user lockscreen toggles & omacam Reference lens table on existing userdata if absent.
+# 8. Seed user lockscreen toggles and optional per-device omacam lens table if provided.
 TOGGLES_DIR="$ROOTFS/home/andy/.local/state/omarchy/toggles"
 if [[ -d "$ROOTFS/home/andy" ]]; then
     mkdir -p "$TOGGLES_DIR"
@@ -1031,10 +1040,10 @@ if [[ -d "$ROOTFS/home/andy" ]]; then
     done
     chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local" "$ROOTFS/home/andy/.local/state" "$ROOTFS/home/andy/.local/state/omarchy" "$TOGGLES_DIR" 2>/dev/null || true
 
-    if [[ -f "$PROFILE_DIR/lenses.example.toml" ]]; then
+    if [[ -f "$PROFILE_DIR/lenses.toml" ]]; then
         OMACAM_CFG_DIR="$ROOTFS/home/andy/.config/omacam"
         mkdir -p "$OMACAM_CFG_DIR"
-        cp -f "$PROFILE_DIR/lenses.example.toml" "$OMACAM_CFG_DIR/lenses.toml"
+        cp -f "$PROFILE_DIR/lenses.toml" "$OMACAM_CFG_DIR/lenses.toml"
         chmod 0644 "$OMACAM_CFG_DIR/lenses.toml"
         chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.config" "$OMACAM_CFG_DIR" "$OMACAM_CFG_DIR/lenses.toml" 2>/dev/null || true
     fi

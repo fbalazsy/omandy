@@ -25,7 +25,7 @@ System policy (identical across Linux and Android apps, zero per-app hardcoding)
       * Rotation lock OFF -> follow physical accelerometer (`normal->0`, `left-up->1`, `right-up->3`;
         `bottom-up->2` only when `full_sensor` is requested, otherwise hold last non-inverted).
 
-Preserves the monitor's exact refresh rate (e.g. `1080x2412@120`) and updates
+Preserves the monitor's exact refresh rate and updates
 `input:touchdevice:transform` in sync so 240 Hz touch stays 1:1 aligned across all rotations.
 """
 import argparse
@@ -140,12 +140,12 @@ def get_monitor_info(preferred_name=None):
     for m in mons:
         if preferred_name is None or m.get("name") == preferred_name:
             w = int(m.get("width") or 1080)
-            h = int(m.get("height") or 2412)
-            hz = int(round(float(m.get("refreshRate") or 120.0)))
+            h = int(m.get("height") or 2400)
+            hz = int(round(float(m.get("refreshRate") or 60.0)))
             scale = float(m.get("scale") or 2.25)
             tr = int(m.get("transform") or 0)
             return m.get("name"), w, h, hz, scale, tr
-    return None, 1080, 2412, 120, 2.25, 0
+    return None, 1080, 2400, 60, 2.25, 0
 
 
 def get_active_window_class():
@@ -161,7 +161,7 @@ def get_active_window_class():
 
 def apply_transform(transform, monitor_name=None, dry_run=False):
     if dry_run:
-        mon, w, h, hz, scale = (monitor_name or "WAYLAND-1", 1080, 2412, 120, 2.25)
+        mon, w, h, hz, scale = (monitor_name or "WAYLAND-1", 1080, 2400, 60, 2.25)
     else:
         mon, w, h, hz, scale, cur_tr = get_monitor_info(monitor_name)
         if mon is None:

@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
-# Lens table for Reference ARM64 phone (Qualcomm SM8475 example) running `omamobile` profile (`andy` + `omamobile`).
-# Maps physical Android Camera2 sensors exposed by `libcamera` `PipelineHandlerAndy` (`/andy/camera/<id>`)
-# so unmodified upstream `omacam` provides native 0.56x Ultrawide <-> 1.0x Main <-> 10x zoom switching
-# and 32MP Front selfie switching with 4:3 preview (1920x1440) and full hardware-ISP 4:3 stills.
+# Example lens table for `omacam` on the `andy` Android-host substrate (`libcamera` `PipelineHandlerAndy`).
+# Copy to `~/.config/omacam/lenses.toml` (or `/etc/andy/profiles/omamobile/lenses.toml`) and fill in
+# the physical camera IDs, focal lengths, apertures, and resolutions reported by `dumpsys media.camera`.
 
-device = "refphone"
+device = "andy"
 max_zoom = 10.0
 
 [[lens]]
@@ -12,9 +11,9 @@ role = "main"
 name = "Main"
 id = "/andy/camera/0"
 zoom = 1.0
-f_number = 1.88
+f_number = 1.8
 focal_length_35mm = 24
-focal_length_mm = 5.59
+focal_length_mm = 5.5
 base_iso = 50
 preview = [1920, 1440]
 still = [4096, 3072]
@@ -24,10 +23,10 @@ autofocus = true
 role = "ultrawide"
 name = "Ultrawide"
 id = "/andy/camera/2"
-zoom = 0.56
+zoom = 0.5
 f_number = 2.2
 focal_length_35mm = 14
-focal_length_mm = 2.15
+focal_length_mm = 2.1
 base_iso = 50
 preview = [1920, 1440]
 still = [4080, 3072]
@@ -38,9 +37,9 @@ role = "front"
 name = "Front"
 id = "/andy/camera/1"
 zoom = 1.0
-f_number = 2.45
+f_number = 2.4
 focal_length_35mm = 24
-focal_length_mm = 3.77
+focal_length_mm = 3.8
 base_iso = 50
 preview = [1920, 1440]
 still = [3280, 2464]

@@ -77,15 +77,14 @@ Follow `../andy/README.md` to build/install the `andy` substrate (`AndyAgentCore
 
 ## 3. Generate the 3 Per-Device `omamobile` Adapter Files
 
-Start from the templates in `omamobile/` (or upstream `derekross/omamobile` `device/andy/` once merged) and customize **only** the three phone-specific files from Step 1's measurements:
+The base adapter in `omamobile/` (and upstream `derekross/omamobile` `device/andy/`) is **100% device-agnostic** — it ships zero phone-specific cutout or display geometry. Generate the three optional per-device files inside `omamobile/` (installed automatically by `rootfs-sync.sh` when present) from Step 1's measurements:
 
-1. **`omamobile/device.lua`**
-   - Set `monitor = { ", <W>x<H>@<Hz>, 0x0, <scale>" }` where `<scale> = <W> / 480` (matching `omamobile-shell`'s 480 px logical design width).
-   - Example (1080×2412 @ 120 Hz): `monitor = { ", 1080x2412@120, 0x0, 2.25" }`.
+1. **`omamobile/display.lua`** (loaded automatically by `device.lua`)
+   - Set `hl.config({ monitor = { ", <W>x<H>@<Hz>, 0x0, <scale>" } })` where `<scale> = <W> / 480` (matching `omamobile-shell`'s 480 px logical design width).
 2. **`omamobile/shell.toml` & `omamobile/bar-cutout.json`**
-   - Compute `size-horizontal` in logical px so the top bar centers on the front camera punch-hole center `cy`: `size-horizontal ≈ round((2 * cy) / scale)` (clamped to a comfortable 44–64 logical px).
-   - Set `bar-cutout.json` `left` and `right` (in logical px) so status icons clear the rounded OLED corner arc (`corner_radius / scale * 0.6`, typically `20–36`).
-3. **`omamobile/lenses.example.toml`**
+   - Compute `size-horizontal` in logical px so the top bar centers on the front camera punch-hole center `cy`: `size-horizontal ≈ round((2 * cy) / scale)` (clamped to a comfortable 44–64 logical px), with `scale-with-font = false` under `[bar]`.
+   - Set `bar-cutout.json` `{"left": <L>, "right": <R>}` (in logical px) so status icons clear rounded OLED corners (`corner_radius / scale * 0.6`, or `0` for square corners).
+3. **`omamobile/lenses.toml`** (starting from `omamobile/lenses.example.toml`)
    - Map each physical camera ID from `dumpsys media.camera` to `id = "/andy/camera/<id>"` with its `role` (`main`, `ultrawide`, `tele`, `front`), `f_number`, `focal_length_mm`, `preview`, and `still` dimensions.
 
 Verify the generated files before building the rootfs:
