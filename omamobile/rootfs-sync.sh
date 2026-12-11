@@ -238,6 +238,21 @@ PY
             ;;
     esac
 
+    # Fast zero-python path for hardware Volume Up/Down/Mute keys (~4 ms vs ~40 ms Python startup)
+    if command -v socat >/dev/null 2>&1; then
+        stream_arg="${arg2:-auto}"
+        req="{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"phone.volume.adjust\",\"arguments\":{\"action\":\"${action}\",\"stream\":\"${stream_arg}\"}}}"
+        resp=$(printf '%s\n' "$req" | socat -T 2 - "UNIX-CONNECT:$sock" 2>/dev/null | head -n1 || true)
+        if [[ "$resp" =~ \"percent\":([0-9]+) ]]; then
+            pct="${BASH_REMATCH[1]}"
+            icon="volume-high"
+            if [[ "$resp" == *'"muted":true'* || "$pct" -eq 0 ]]; then
+                icon="volume-muted"
+            fi
+            exec omarchy-osd -i "$icon" -p "$pct"
+        fi
+    fi
+
     out=$(python3 - "$sock" "$action" "${arg2:-auto}" <<'PY' 2>/dev/null
 import json, socket, sys
 sock_path, action, stream = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -296,6 +311,8 @@ QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
+NO_AT_BRIDGE=1
+QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
 SHENV_EOF
 elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
@@ -312,6 +329,8 @@ QSG_RENDER_LOOP=threaded
 QV4_FORCE_INTERPRETER=1
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
+NO_AT_BRIDGE=1
+QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
 SHENV_EOF
 else
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<'SHENV_EOF'
@@ -322,6 +341,8 @@ QSG_RENDER_LOOP=threaded
 QV4_FORCE_INTERPRETER=1
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
+NO_AT_BRIDGE=1
+QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
 SHENV_EOF
 fi
 chmod 0644 "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf"

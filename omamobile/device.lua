@@ -47,6 +47,8 @@ hl.env("MOZ_ENABLE_WAYLAND", "1")
 hl.env("MOZ_USE_XINPUT2", "1")
 hl.env("NODEVICE_SELECT", "1")
 hl.env("VK_LOADER_LAYERS_DISABLE", "~implicit~")
+hl.env("NO_AT_BRIDGE", "1")
+hl.env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "0")
 
 if path_exists("/dev/dri/renderD128") then
   hl.env("QSG_RHI_BACKEND", "vulkan")

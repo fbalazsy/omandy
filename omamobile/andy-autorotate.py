@@ -508,9 +508,10 @@ def run_daemon(args):
                     self.current_transform = target
                     self._sync_surface_host_transform(target)
 
-            # Only poll lock state while non-portrait or screen is locked (same low-power design as omamobile-autorotate)
-            if (locked_screen or self.current_transform != 0) and not self.lock_poll_id:
-                self.lock_poll_id = GLib.timeout_add_seconds(1, self._lock_poll_tick)
+            # Only check lock state while non-portrait (when already portrait, unlock triggers
+            # Hyprland activewindow>> events directly, avoiding 1 Hz subprocess wakeups while locked).
+            if self.current_transform != 0 and not self.lock_poll_id:
+                self.lock_poll_id = GLib.timeout_add_seconds(2, self._lock_poll_tick)
 
         def _lock_poll_tick(self):
             locked_screen = shell_locked(args.dry_run)
@@ -521,7 +522,7 @@ def run_daemon(args):
                 self._update_sensor_claim()
             self.was_screen_locked = locked_screen
             self._reconcile()
-            if locked_screen or self.current_transform != 0:
+            if self.current_transform != 0:
                 return True
             self.lock_poll_id = 0
             return False

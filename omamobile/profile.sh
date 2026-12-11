@@ -12,6 +12,8 @@ if [[ -r /usr/share/omarchy/default/uwsm/env.d/10-omarchy ]]; then
 fi
 
 export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+export NO_AT_BRIDGE="${NO_AT_BRIDGE:-1}"
+export QT_LINUX_ACCESSIBILITY_ALWAYS_ON="${QT_LINUX_ACCESSIBILITY_ALWAYS_ON:-0}"
 export TERMINAL="${TERMINAL:-xdg-terminal-exec}"
 export EDITOR="${EDITOR:-omarchy-launch-editor --inline}"
 if [[ ! -e /dev/dri/renderD128 ]]; then
