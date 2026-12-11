@@ -1747,6 +1747,16 @@ OMSH_EOF
     chmod 0755 "$ROOTFS/usr/local/bin/omarchy-shell"
 fi
 
+# Prevent spurious "Theme not applied everywhere: omarchy-theme-set-browser failed" toasts
+# in unprivileged MS_NOSUID containers when Chromium/Chrome/Edge/Brave are not installed.
+if [[ ! -x "$ROOTFS/usr/bin/chromium" && ! -x "$ROOTFS/usr/bin/google-chrome-stable" && ! -x "$ROOTFS/usr/bin/brave" ]]; then
+    cat > "$ROOTFS/usr/local/bin/omarchy-theme-set-browser" <<'BR_EOF'
+#!/usr/bin/env bash
+exit 0
+BR_EOF
+    chmod 0755 "$ROOTFS/usr/local/bin/omarchy-theme-set-browser"
+fi
+
 COLOR_QML="$ROOTFS/usr/share/omarchy/shell/Commons/Color.qml"
 if [[ -f "$COLOR_QML" ]] && ! grep -q "andy-theme-watch-v1" "$COLOR_QML"; then
     python3 - "$COLOR_QML" <<'PY' 2>/dev/null || true
