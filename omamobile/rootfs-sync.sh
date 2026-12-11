@@ -500,53 +500,203 @@ for swrel in \
 done
 
 # 5a-0b. Make notification Toast close button (`×`) touch-friendly (`enabled: true`, `opacity: 1`,
-#        mobile 44dp hit target) so tapping `×` dismisses instead of falling through to card activation.
+#        mobile hit target + explicit top-right guard on card MouseArea) so tapping `×` always
+#        dismisses cleanly and can never fall through to `card.activated()`.
 toast_qml="$ROOTFS/usr/share/omarchy/shell/plugins/notifications/Toast.qml"
-if [[ -f "$toast_qml" ]] && grep -q "enabled: card.hovered" "$toast_qml"; then
+if [[ -f "$toast_qml" ]] && ! grep -q "andy-toast-dismiss-v2" "$toast_qml"; then
     python3 - "$toast_qml" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 t = t.replace("enabled: card.hovered\n                opacity: card.hovered ? 1 : 0", "enabled: true\n                opacity: 1", 1)
 t = t.replace("anchors.margins: -Style.space(3)\n                  cursorShape: Qt.PointingHandCursor\n                  onClicked: card.dismissed()",
-              "anchors.margins: -Style.space(14)\n                  preventStealing: true\n                  cursorShape: Qt.PointingHandCursor\n                  onClicked: card.dismissed()", 1)
+              "anchors.margins: -Style.space(14)\n                  z: 50\n                  preventStealing: true\n                  cursorShape: Qt.PointingHandCursor\n                  onClicked: card.dismissed()", 1)
+t = t.replace("if (mouse.button === Qt.LeftButton) card.activated()\n        else card.dismissed()",
+              "// andy-toast-dismiss-v2\n        if (mouse.button !== Qt.LeftButton || (mouse.x >= width - Style.space(52) && mouse.y <= Style.space(56))) card.dismissed()\n        else card.activated()", 1)
 p.write_text(t)
 PY
     rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
 fi
 
-# 5a-0c. Replace ~500 ms `omarchy-shell` / `qs ipc` subprocess spawns on swipe-up App Switcher,
-#        Home, and Launcher gestures with 0.05 ms in-process `Commons.IpcRegistry.call(...)`.
+# 5a-0c. Replace ~500 ms `omarchy-shell` / `qs ipc` subprocess spawns across ALL `omamobile.*`
+#        QML plugins with 0.05 ms in-process `Commons.IpcRegistry.call(...)`, and tune `HomeSwipe`
+#        so swipe-up App Switcher responds immediately without 120 Hz touch jitter resetting `hold`.
 for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.launcher/Launcher.qml" \
     "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.switcher/Switcher.qml" \
     "usr/share/omamobile/shell/plugins/omamobile.home/Home.qml" \
-    "home/andy/.config/omarchy/plugins/omamobile.home/Home.qml"; do
+    "home/andy/.config/omarchy/plugins/omamobile.home/Home.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.home/TogglesWidget.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.home/TogglesWidget.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.mobilenetwork/MobileNetwork.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.mobilenetwork/MobileNetwork.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.update/Update.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.update/Update.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && grep -qE 'Quickshell\.execDetached\(\["(omarchy-shell|qs)"' "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v3" "$qp"; then
         python3 - "$qp" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-t = t.replace(
-    'Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])',
-    'Commons.IpcRegistry.call("shell", "summon", ["omamobile.switcher", "{}"])'
+orig = t
+
+# 1. Direct `omarchy-shell shell summon <plugin> <json>`
+t = re.sub(
+    r'Quickshell\.execDetached\(\["omarchy-shell",\s*"shell",\s*"summon",\s*"([^"]+)",\s*"((?:\\.|[^"\\])*)"\]\)',
+    r'Commons.IpcRegistry.call("shell", "summon", ["\1", "\2"])',
+    t,
 )
-t = t.replace(
-    'Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call", "omamobile.home", "goHome", ""])',
-    'Commons.IpcRegistry.call("shell", "call", ["omamobile.home", "goHome", ""])'
+
+# 2. Direct `qs ipc -p Quickshell.shellDir call shell call <plugin> <method> <arg>` (single or multi-line)
+t = re.sub(
+    r'Quickshell\.execDetached\(\["qs",\s*"ipc",\s*"-p",\s*Quickshell\.shellDir,\s*"call",\s*"shell",\s*"call",\s*"([^"]+)",\s*([^,\]]+),\s*([^\]]+)\]\)',
+    r'Commons.IpcRegistry.call("shell", "call", ["\1", \2, \3])',
+    t,
+    flags=re.S,
 )
+
+# Repair v167 single-line handler if already present on userdata
 t = t.replace(
-    'Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.launcher", "{\\"gesture\\":true}"])',
-    'Commons.IpcRegistry.call("shell", "summon", ["omamobile.launcher", "{\\"gesture\\":true}"])'
+    'onTriggered: var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true")',
+    'onTriggered: { var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
 )
-p.write_text(t)
+# 3. Launcher.qml: synchronous in-process `lockCheck` + responsive `HomeSwipe` App Switcher
+if p.name == "Launcher.qml":
+    t = t.replace(
+        'if (!lockCheck.running) lockCheck.running = true',
+        '{ var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
+    )
+    t = t.replace(
+        'if (swipeY < -120) {',
+        'if (swipeY < -85) {',
+    )
+    t = t.replace(
+        '} else if (swipeY < -24) {\n          hold.restart()',
+        '} else if (swipeY < -24) {\n          if (!hold.running) hold.start()',
+    )
+    t = t.replace(
+        '    Timer {\n      id: hold\n      interval: 350',
+        '    Timer {\n      id: hold\n      interval: 180',
+    )
+
+# 4. Call.qml: synchronous in-process `lockCheck.check()`
+if p.name == "Call.qml":
+    t = t.replace(
+        'function check() { if (!running) running = true }',
+        'function check() { var r = Commons.IpcRegistry.call("lock", "isLocked", []); if (r && r.ran) root.locked = String(r.output).trim() === "true" }',
+    )
+
+# 5. QuickSettings.qml: in-process DND toggle/refresh + in-process Clear All notifications
+if p.name == "QuickSettings.qml":
+    t = t.replace(
+        '      dndProc.command = ["qs", "ipc", "-p", Quickshell.shellDir, "call", "notifications", "setDnd", enabled ? "on" : "off"]\n      dndProc.running = true',
+        '      Commons.IpcRegistry.call("notifications", "setDnd", [enabled ? "on" : "off"])',
+    )
+    t = t.replace(
+        '  function refreshDnd() {\n    if (dndProc.running) return\n    // Omarchy 4.5 calls the read isDnd; 4.0 called it dndState, and each\n    // answers "Function not found" to the other\'s name. Ask 4.5\'s first.\n    dndProc.command = ["sh", "-c", "for m in isDnd dndState; do v=$(qs ipc -p \\"$1\\" call notifications $m 2>/dev/null); case $v in on|off) echo $v; exit 0;; esac; done", "sh", Quickshell.shellDir]\n    dndProc.running = true\n  }',
+        '  function refreshDnd() {\n    var r = Commons.IpcRegistry.call("notifications", "isDnd", [])\n    if (!r || !r.ran) r = Commons.IpcRegistry.call("notifications", "dndState", [])\n    var v = r && r.ran ? String(r.output || "").trim() : ""\n    if (v === "on" || v === "off") dnd.enabled = v === "on"\n  }',
+    )
+    old_clear = """  function clearAllNotifications() {
+    notifications = []
+    if (clearProc.running) return
+    clearProc.command = ["sh", "-c",
+      "if [ -e \\"$2/history.json\\" ]; then shell=$1; shift 2; qs ipc -p \\"$shell\\" call notifications dismissAll; "
+      + "for name; do qs ipc -p \\"$shell\\" call notifications forget \\"$name\\"; done; "
+      + "else qs ipc -p \\"$1\\" call notifications dismissAll; qs ipc -p \\"$1\\" call notifications clear; fi; exit 0",
+      "sh", Quickshell.shellDir, root.notificationsDir].concat(notificationFiles)
+    clearProc.running = true
+  }"""
+    new_clear = """  function clearAllNotifications() {
+    var files = notificationFiles
+    notifications = []
+    Commons.IpcRegistry.call("notifications", "dismissAll", [])
+    var r = Commons.IpcRegistry.call("notifications", "clear", [])
+    if (!r || !r.ran) {
+      for (var i = 0; i < files.length; i++)
+        Commons.IpcRegistry.call("notifications", "forget", [String(files[i])])
+    }
+    notificationsLater.restart()
+  }"""
+    t = t.replace(old_clear, new_clear, 1)
+
+# 6. TogglesWidget.qml: in-process tap + DND read
+if p.name == "TogglesWidget.qml":
+    t = t.replace(
+        '      Quickshell.execDetached(ipc(["shell", "summon", "omamobile.quicksettings", "{}"]))',
+        '      Commons.IpcRegistry.call("shell", "summon", ["omamobile.quicksettings", "{}"])',
+    )
+    t = t.replace(
+        '    toggleProc.command = ipc(["shell", "call", "omamobile.quicksettings", "toggleTile", name])\n    toggleProc.running = true',
+        '    Commons.IpcRegistry.call("shell", "call", ["omamobile.quicksettings", "toggleTile", name])\n    dndRead.restart()',
+    )
+    t = t.replace(
+        'Timer { id: dndRead; interval: 400; onTriggered: if (!dndProc.running) dndProc.running = true }',
+        'Timer { id: dndRead; interval: 100; onTriggered: { var r = Commons.IpcRegistry.call("notifications", "isDnd", []); if (!r || !r.ran) r = Commons.IpcRegistry.call("notifications", "dndState", []); if (r && r.ran) { var v = String(r.output || "").trim().toLowerCase(); widget.dnd = v === "on" || v === "true" || v === "1" } } }',
+    )
+
+if t != orig:
+    p.write_text("// andy-ipc-inproc-v3\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
 done
+
+# 5a-0d. Replace heavy ~29 MiB Python3+PyGObject `omamobile-osk-watch` (spawned 2-3x by shell plugins)
+#        with an event-driven `dbus-monitor` script (~2 MiB RSS, zero polling), and disable background
+#        `localsearch-3` GNOME file indexer (~35 MiB RAM + continuous background CPU).
+OSK_WATCH="$ROOTFS/usr/bin/omamobile-osk-watch"
+if [[ -f "$OSK_WATCH" ]] && ! grep -q "andy-osk-watch-light-v1" "$OSK_WATCH"; then
+    cat > "$OSK_WATCH" <<'OSK_EOF'
+#!/bin/sh
+# andy-osk-watch-light-v1: event-driven sm.puri.OSK0 Visible monitor (~2 MiB RSS vs ~29 MiB Python+GI)
+emit() {
+    if [ "$1" != "$LAST" ]; then
+        LAST="$1"
+        printf 'visible %s\n' "$1" || exit 0
+    fi
+}
+query() {
+    case "$(dbus-send --session --print-reply=literal --dest=sm.puri.OSK0 /sm/puri/OSK0 org.freedesktop.DBus.Properties.Get string:sm.puri.OSK0 string:Visible 2>/dev/null)" in
+        *true*) emit true ;;
+        *) emit false ;;
+    esac
+}
+LAST=""
+query
+dbus-monitor --session "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/sm/puri/OSK0'" "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='sm.puri.OSK0'" 2>/dev/null | \
+while IFS= read -r line; do
+    case "$line" in
+        *'string "Visible"'*) seen_vis=1 ;;
+        *'boolean true'*) [ "$seen_vis" = 1 ] && { seen_vis=0; emit true; } ;;
+        *'boolean false'*) [ "$seen_vis" = 1 ] && { seen_vis=0; emit false; } ;;
+        *'member=NameOwnerChanged'*) seen_vis=0; query ;;
+    esac
+done
+OSK_EOF
+    chmod 0755 "$OSK_WATCH"
+fi
+
+if [[ -f "$ROOTFS/etc/xdg/autostart/localsearch-3.desktop" ]] && ! grep -q "^Hidden=true" "$ROOTFS/etc/xdg/autostart/localsearch-3.desktop"; then
+    printf '\nHidden=true\n' >> "$ROOTFS/etc/xdg/autostart/localsearch-3.desktop"
+fi
+if [[ -f "$SHELL_JSON" && ! -x "$ROOTFS/usr/lib/omamobile-fp/omamobile-fp-chroot" ]] && ! grep -q '"omamobile\.fingerprint"' "$SHELL_JSON"; then
+    python3 - "$SHELL_JSON" <<'PY' 2>/dev/null || true
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+dp = set(d.get("disabledPlugins", []))
+dp.add("omamobile.fingerprint")
+d["disabledPlugins"] = sorted(dp)
+p.write_text(json.dumps(d, indent=2) + "\n")
+PY
+    chown "$TARGET_UID:$TARGET_GID" "$SHELL_JSON" 2>/dev/null || true
+fi
 
 # 5a-1b. Flush one extra QSG swap after PanelWindow orientation resize (`virpipe` EGL reallocates
 #        the wl_egl_window backbuffer on the next swap; static bars/docks would otherwise stay at
