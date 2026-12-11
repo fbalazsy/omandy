@@ -1131,10 +1131,13 @@ fi
 #         of `omamobile-call-watch` (status bar call chip) with event-driven `dbus-monitor` +
 #         `busctl -j` + `jq` scripts (~3 MiB RSS each, saving ~55 MiB RAM, zero periodic polling).
 CELL_WATCH="$ROOTFS/usr/bin/omamobile-cell-watch"
-if [[ -f "$CELL_WATCH" ]] && ! grep -q "andy-cell-watch-light-v2" "$CELL_WATCH"; then
+if [[ -f "$CELL_WATCH" ]] && ! grep -q "andy-cell-watch-light-v3" "$CELL_WATCH"; then
     cat > "$CELL_WATCH" <<'CELL_EOF'
 #!/bin/sh
-# andy-cell-watch-light-v2: event-driven ModemManager1 status watcher (~6 MiB RSS vs ~29.5 MiB Python+GI)
+# andy-cell-watch-light-v3: single-process Rust ModemManager1 watcher (~2.7 MiB RSS, 0 wakeups/5s)
+if command -v andy >/dev/null 2>&1; then
+    exec andy dbus watch-mm "$@"
+fi
 BUS_FLAG="--system"
 MON_FLAG="--system"
 for arg in "$@"; do
@@ -1223,57 +1226,22 @@ fi
 
 CALL_WATCH="$ROOTFS/usr/bin/omamobile-call-watch"
 CALL_WATCH_ORIG="$ROOTFS/usr/bin/omamobile-call-watch.py"
-if [[ -f "$CALL_WATCH" ]] && ! grep -q "andy-call-watch-light-v2" "$CALL_WATCH"; then
+if [[ -f "$CALL_WATCH" ]] && ! grep -q "andy-call-watch-light-v3" "$CALL_WATCH"; then
     if [[ ! -f "$CALL_WATCH_ORIG" ]]; then
         cp -a "$CALL_WATCH" "$CALL_WATCH_ORIG"
     fi
     cat > "$CALL_WATCH" <<'CALL_EOF'
 #!/bin/sh
-# andy-call-watch-light-v2: event-driven omatel Phone1 watcher (~6 MiB RSS vs ~29.6 MiB Python+GI)
-# Handles both --observe (status bar chip) and full call-card mode (holding org.omamobile.CallCard
-# via `andy dbus hold` and waking the display on unsilenced IncomingCall).
-OBSERVE=0
-DO_WAKE=1
-for arg in "$@"; do
-    case "$arg" in
-        --observe) OBSERVE=1; DO_WAKE=0 ;;
-        --no-wake) DO_WAKE=0 ;;
-    esac
-done
-
-HOLDER_PID=""
-if [ "$OBSERVE" != 1 ]; then
-    if command -v andy >/dev/null 2>&1; then
-        andy dbus hold org.omamobile.CallCard >/dev/null 2>&1 &
-        HOLDER_PID=$!
-        trap '[ -n "$HOLDER_PID" ] && kill "$HOLDER_PID" 2>/dev/null || true' EXIT INT TERM
-    elif [ -x /usr/bin/omamobile-call-watch.py ]; then
-        exec /usr/bin/omamobile-call-watch.py "$@"
-    fi
-fi
-
-LAST=""
-emit() {
-    if [ "$1" != "$LAST" ]; then
-        LAST="$1"
-        printf '%s\n' "$1" || exit 0
-    fi
-}
-
-wake_display() {
-    out=$(omarchy-shell lock wake 2>/dev/null | tr -d '\r\n')
-    if [ "$out" != "ok" ]; then
-        omarchy-brightness-display on >/dev/null 2>&1 || true
-    fi
-}
-
-query() {
-    is_incoming="${1:-0}"
+# andy-call-watch-light-v3: single-process event-driven omatel Phone1 watcher
+# (uses `andy dbus watch-exec` sharing the static binary page cache: 1 process vs 4, zero polling).
+if [ "${1:-}" = "--_query" ]; then
+    DO_WAKE="${2:-0}"
+    MEMBER="${3:-}"
     calls=$(busctl --user -j call org.omamobile.Phone1 /org/omamobile/Phone1 org.omamobile.Phone1 ListCalls 2>/dev/null)
     props=$(busctl --user -j call org.omamobile.Phone1 /org/omamobile/Phone1 org.freedesktop.DBus.Properties GetAll s org.omamobile.Phone1 2>/dev/null)
     if [ -z "$calls" ] || [ -z "$props" ]; then
-        emit '{"agent":false,"calls":[],"muted":false,"route":"earpiece","audioRouting":false,"replies":["Can'\''t talk now. Call you later?","I'\''ll call you back.","I'\''m on my way.","Can you text me instead?"]}'
-        return
+        printf '%s\n' '{"agent":false,"calls":[],"muted":false,"route":"earpiece","audioRouting":false,"replies":["Can'\''t talk now. Call you later?","I'\''ll call you back.","I'\''m on my way.","Can you text me instead?"]}'
+        exit 0
     fi
     out=$(jq -nc --argjson calls "$calls" --argjson props "$props" '
 ($props.data[0] // {}) as $p
@@ -1298,27 +1266,47 @@ query() {
   }
 ' 2>/dev/null)
     if [ -n "$out" ]; then
-        emit "$out"
-        if [ "$is_incoming" = 1 ] && [ "$DO_WAKE" = 1 ]; then
+        printf '%s\n' "$out"
+        if [ "$MEMBER" = "IncomingCall" ] && [ "$DO_WAKE" = 1 ]; then
             if printf '%s' "$out" | jq -e '.calls | any((.state == "ringing-in" or .state == "waiting") and (.silenced | not))' >/dev/null 2>&1; then
-                wake_display &
+                (
+                    w=$(omarchy-shell lock wake 2>/dev/null | tr -d '\r\n')
+                    [ "$w" = "ok" ] || omarchy-brightness-display on >/dev/null 2>&1 || true
+                ) >/dev/null 2>&1 &
             fi
         fi
     fi
-}
+    exit 0
+fi
 
-query 0
-dbus-monitor --session \
-    "type='signal',interface='org.omamobile.Phone1',path='/org/omamobile/Phone1'" \
-    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/omamobile/Phone1'" \
-    "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.omamobile.Phone1'" \
-    2>/dev/null | \
-while IFS= read -r line; do
-    case "$line" in
-        signal\ *member=IncomingCall*) query 1 ;;
-        signal\ *) query 0 ;;
+OBSERVE=0
+DO_WAKE=1
+for arg in "$@"; do
+    case "$arg" in
+        --observe) OBSERVE=1; DO_WAKE=0 ;;
+        --no-wake) DO_WAKE=0 ;;
     esac
 done
+
+if command -v andy >/dev/null 2>&1; then
+    if [ "$OBSERVE" = 1 ]; then
+        exec andy dbus watch-exec --session \
+            --match "type='signal',interface='org.omamobile.Phone1',path='/org/omamobile/Phone1'" \
+            --match "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/omamobile/Phone1'" \
+            --match "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.omamobile.Phone1'" \
+            -- /usr/bin/omamobile-call-watch --_query 0
+    else
+        exec andy dbus watch-exec --session --hold org.omamobile.CallCard \
+            --match "type='signal',interface='org.omamobile.Phone1',path='/org/omamobile/Phone1'" \
+            --match "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/omamobile/Phone1'" \
+            --match "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.omamobile.Phone1'" \
+            -- /usr/bin/omamobile-call-watch --_query "$DO_WAKE"
+    fi
+fi
+
+if [ "$OBSERVE" != 1 ] && [ -x /usr/bin/omamobile-call-watch.py ]; then
+    exec /usr/bin/omamobile-call-watch.py "$@"
+fi
 CALL_EOF
     chmod 0755 "$CALL_WATCH"
 fi
