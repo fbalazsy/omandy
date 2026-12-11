@@ -546,8 +546,9 @@ if [[ -d "$ROOTFS/home/andy" && ! -f "$ROOTFS/home/andy/.local/state/omarchy/don
     chown -R "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local/state/omarchy" 2>/dev/null || true
 fi
 
-# 4. Keep Glance wallpaper razor-sharp at native resolution and smoothly crossfade (`opacity: root.pinOpacity`)
-#    to a native full-resolution GPU blur behind the PIN pad (no downscaled layer.textureSize cache).
+# 4. Keep Glance wallpaper razor-sharp at native resolution, add a theme-matched translucent
+#    backdrop behind the Glance clock/date header so time is always legible over bright wallpapers,
+#    and smoothly crossfade (`opacity: root.pinOpacity`) to a native full-resolution GPU blur behind the PIN pad.
 LOCK_VIEW="$ROOTFS/usr/share/omarchy/shell/plugins/lock/LockView.qml"
 if [[ -f "$LOCK_VIEW" ]]; then
     if ! grep -q "opacity: root.pinOpacity" "$LOCK_VIEW"; then
@@ -560,6 +561,34 @@ if [[ -f "$LOCK_VIEW" ]]; then
         -e '/^ *layer\.textureSize: Qt\.size(/d' \
         -e 's/blurMax: 48/blurMax: 64/' \
         "$LOCK_VIEW" || true
+    if ! grep -q "andy-glance-clock-scrim-v1" "$LOCK_VIEW"; then
+        python3 - "$LOCK_VIEW" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+anchor = '        id: header\n        anchors.horizontalCenter: parent.horizontalCenter'
+scrim = '''        Rectangle {
+          // andy-glance-clock-scrim-v1: subtle theme-matched card behind lockscreen clock/date
+          anchors.centerIn: header
+          width: header.width + Style.space(28)
+          height: header.height + Style.space(24)
+          radius: Style.cornerRadius
+          color: Util.alpha(Commons.Color.background, 0.62)
+          border.width: 1
+          border.color: Util.alpha(Commons.Color.lock.text, 0.18)
+          visible: header.visible
+        }
+
+'''
+idx = t.find(anchor)
+if idx > 0:
+    col_start = t.rfind("Column {", 0, idx)
+    if col_start > 0:
+        line_start = t.rfind("\n", 0, col_start) + 1
+        p.write_text(t[:line_start] + scrim + t[line_start:])
+PY
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
     chmod 0644 "$LOCK_VIEW"
 fi
 
@@ -722,7 +751,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v8" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v9" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -821,6 +850,10 @@ if p.name == "Call.qml":
 # 5. QuickSettings.qml: in-process DND toggle/refresh + in-process Clear All notifications
 if p.name == "QuickSettings.qml":
     t = t.replace(
+        'Quickshell.execDetached(["omarchy-theme-switcher"])',
+        'Commons.IpcRegistry.call("shell", "summon", ["omarchy.image-picker", "{\\"source\\":\\"themes\\"}"])',
+    )
+    t = t.replace(
         'Commons.IpcRegistry.call("shell", "summon", ["omamobile.fingerprint", "{\\"page\\":\\"enroll\\"}"])',
         'Quickshell.execDetached(["andy-app-window", "com.android.settings"])',
     )
@@ -872,7 +905,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v8\n" + t)
+    p.write_text("// andy-ipc-inproc-v9\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
