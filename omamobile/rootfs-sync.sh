@@ -1146,7 +1146,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v12" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v13" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -1228,11 +1228,20 @@ if p.name == "Launcher.qml":
     t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 30')
     t = t.replace('    Timer {\n      id: hold\n      interval: 90', '    Timer {\n      id: hold\n      interval: 30')
     t = t.replace('    Timer {\n      id: hold\n      interval: 60', '    Timer {\n      id: hold\n      interval: 30')
-    # Post-call swipe-up reliability: refresh stripShown when overlay layers (e.g. omamobile-call) close,
-    # and keep omamobile-home-strip on WlrLayer.Top when OSK is closed so no app surface can cover it.
+    # Post-call swipe-up reliability: bind appOnScreen to hyprRevision + activeToplevel,
+    # refresh immediately when overlay layers (e.g. omamobile-call) close, and keep
+    # omamobile-home-strip on WlrLayer.Top when OSK is closed so no app surface can cover it.
     t = t.replace(
-        'case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode":',
-        'case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode": case "closelayer":',
+        'readonly property bool appOnScreen: !!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0',
+        'readonly property bool appOnScreen: {\n    var _rev = hyprRevision\n    return (!!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0) || !!Hyprland.activeToplevel\n  }',
+    )
+    t = t.replace(
+        '      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode":\n        hyprRefresh.restart()',
+        '      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode": case "closelayer":\n        Hyprland.refreshToplevels(); root.hyprRevision++; hyprRefresh.restart()',
+    )
+    t = t.replace(
+        '      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode": case "closelayer":\n        hyprRefresh.restart()',
+        '      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode": case "closelayer":\n        Hyprland.refreshToplevels(); root.hyprRevision++; hyprRefresh.restart()',
     )
     t = t.replace(
         'WlrLayershell.namespace: "omamobile-home-strip"\n      // Bottom, under the keyboard\'s Top: see the comment above.\n      WlrLayershell.layer: WlrLayer.Bottom',
@@ -1348,7 +1357,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v12\n" + t)
+    p.write_text("// andy-ipc-inproc-v13\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
