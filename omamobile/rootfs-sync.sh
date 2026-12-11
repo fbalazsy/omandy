@@ -561,8 +561,12 @@ if [[ -f "$LOCK_VIEW" ]]; then
         -e '/^ *layer\.textureSize: Qt\.size(/d' \
         -e 's/blurMax: 48/blurMax: 64/' \
         "$LOCK_VIEW" || true
-    if ! grep -q "andy-glance-clock-scrim-v1" "$LOCK_VIEW"; then
-        python3 - "$LOCK_VIEW" <<'PY' 2>/dev/null || true
+    chmod 0644 "$LOCK_VIEW"
+fi
+
+LOCK_GLANCE="$ROOTFS/usr/share/omarchy/shell/plugins/lock/LockGlance.qml"
+if [[ -f "$LOCK_GLANCE" ]] && ! grep -q "andy-glance-clock-scrim-v1" "$LOCK_GLANCE"; then
+    python3 - "$LOCK_GLANCE" <<'PY' 2>/dev/null || true
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
@@ -587,9 +591,8 @@ if idx > 0:
         line_start = t.rfind("\n", 0, col_start) + 1
         p.write_text(t[:line_start] + scrim + t[line_start:])
 PY
-        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
-    fi
-    chmod 0644 "$LOCK_VIEW"
+    rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    chmod 0644 "$LOCK_GLANCE"
 fi
 
 # 4b. Ensure container `systemd-cat` shim mirrors logs to ~/Phone/Download/ when `.andy-debug-log` is present.
