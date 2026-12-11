@@ -25,6 +25,10 @@ hl.config({
 if path_exists("/etc/andy/display.lua") then
   dofile("/etc/andy/display.lua")
 end
+local home = os.getenv("HOME")
+if home and path_exists(home .. "/.config/andy/display.lua") then
+  dofile(home .. "/.config/andy/display.lua")
+end
 
 -- 2. Hardware GPU acceleration (DRM / Qualcomm KGSL Turnip+Zink / software fallback)
 --    and single Linux IME (squeekboard). Android LatinIME stays suppressed on AndySurfaceHost.

@@ -196,6 +196,10 @@ if [[ -f "$PROFILE_DIR/andy-autorotate.py" ]]; then
     cp -f "$PROFILE_DIR/andy-autorotate.py" "$ROOTFS/usr/local/bin/andy-autorotate"
     chmod 0755 "$ROOTFS/usr/local/bin/andy-autorotate"
 fi
+if [[ -f "$PROFILE_DIR/andy-omamobile-autoconfig.py" ]]; then
+    cp -f "$PROFILE_DIR/andy-omamobile-autoconfig.py" "$ROOTFS/usr/local/bin/andy-omamobile-autoconfig"
+    chmod 0755 "$ROOTFS/usr/local/bin/andy-omamobile-autoconfig"
+fi
 rm -f "$ROOTFS/usr/local/bin/andy-camera" "$ROOTFS/usr/local/bin/omacam"
 
 # 2. Wire vanilla `omamobile-shell` PAM service (`omarchy-lock-password`) to generic `pam_andy.so`.
@@ -548,7 +552,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v3" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v4" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -575,8 +579,12 @@ t = t.replace(
     'onTriggered: var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true")',
     'onTriggered: { var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
 )
-# 3. Launcher.qml: synchronous in-process `lockCheck` + responsive `HomeSwipe` App Switcher
+# 3. Launcher.qml: synchronous in-process `lockCheck` + `Hyprland.dispatch` + responsive `HomeSwipe`
 if p.name == "Launcher.qml":
+    t = t.replace(
+        'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \\"empty\\" })"])',
+        'Hyprland.dispatch("hl.dsp.focus({ workspace = \\"empty\\" })")',
+    )
     t = t.replace(
         'if (!lockCheck.running) lockCheck.running = true',
         '{ var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
@@ -592,6 +600,24 @@ if p.name == "Launcher.qml":
     t = t.replace(
         '    Timer {\n      id: hold\n      interval: 350',
         '    Timer {\n      id: hold\n      interval: 180',
+    )
+
+# 3b. Switcher.qml: in-process `Hyprland.dispatch` (zero `hyprctl` fork+exec on Home / Close All)
+if p.name == "Switcher.qml":
+    t = t.replace(
+        'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \\"empty\\" })"])',
+        'Hyprland.dispatch("hl.dsp.focus({ workspace = \\"empty\\" })")',
+    )
+    t = t.replace(
+        'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })"])',
+        'Hyprland.dispatch("hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })")',
+    )
+
+# 3c. Home.qml: disable 2s `/sys/class/backlight/*/bl_power` polling timer when Android owns OLED power
+if p.name == "Home.qml":
+    t = t.replace(
+        '    running: root.owlBacklight !== ""\n    onTriggered: blPower.reload()',
+        '    running: root.owlBacklight !== "" && Quickshell.env("ANDY_RUNTIME_DIR") === ""\n    onTriggered: blPower.reload()',
     )
 
 # 4. Call.qml: synchronous in-process `lockCheck.check()`
@@ -650,7 +676,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v3\n" + t)
+    p.write_text("// andy-ipc-inproc-v4\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi

@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Unit tests for runtime hardware-to-omamobile config generator (`andy-omamobile-autoconfig.py`)."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+
+MOD_PATH = os.path.join(os.path.dirname(__file__), "andy-omamobile-autoconfig.py")
+SPEC = importlib.util.spec_from_file_location("andy_omamobile_autoconfig", MOD_PATH)
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+class TestOmamobileAutoconfig(unittest.TestCase):
+    def test_1080x2412_punch_hole_and_rounded_corners_geometry(self):
+        hw = {
+            "result": {
+                "structuredContent": {
+                    "device": "example-oled",
+                    "display": {
+                        "widthPx": 1080,
+                        "heightPx": 2412,
+                        "refreshHz": 120,
+                        "statusBarHeightPx": 126,
+                        "cutoutRects": [{"left": 511, "top": 33, "right": 570, "bottom": 92}],
+                        "cornerRadiusPx": {"topLeft": 115, "topRight": 115, "bottomLeft": 115, "bottomRight": 115},
+                    },
+                    "cameras": [
+                        {
+                            "id": "0",
+                            "libcameraId": "/andy/camera/0",
+                            "role": "main",
+                            "facing": "back",
+                            "focalLengthMm": 5.59,
+                            "aperture": 1.88,
+                            "autofocus": True,
+                            "maxWidth": 4096,
+                            "maxHeight": 3072,
+                            "modes": [[4096, 3072], [1920, 1440], [1280, 720]],
+                        },
+                        {
+                            "id": "2",
+                            "libcameraId": "/andy/camera/2",
+                            "role": "ultrawide",
+                            "facing": "back",
+                            "focalLengthMm": 2.15,
+                            "aperture": 2.2,
+                            "autofocus": True,
+                            "maxWidth": 4080,
+                            "maxHeight": 3072,
+                            "modes": [[4080, 3072], [1920, 1440]],
+                        },
+                        {
+                            "id": "1",
+                            "libcameraId": "/andy/camera/1",
+                            "role": "front",
+                            "facing": "front",
+                            "focalLengthMm": 3.77,
+                            "aperture": 2.45,
+                            "autofocus": False,
+                            "maxWidth": 3280,
+                            "maxHeight": 2464,
+                            "modes": [[3280, 2464], [1920, 1440]],
+                        },
+                    ],
+                }
+            }
+        }
+        info = MOD.unwrap_hardware_info(hw)
+        cfg = MOD.compute_display_config(info["display"])
+        self.assertEqual(cfg["scale"], 2.25)
+        self.assertEqual(cfg["sizeHorizontal"], 56)
+        self.assertEqual(cfg["cutoutLeft"], 30)
+        self.assertEqual(cfg["cutoutRight"], 30)
+
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(MOD.apply_autoconfig(info, td, system_cutout_path=None))
+            with open(os.path.join(td, ".config/andy/display.lua")) as f:
+                self.assertIn("1080x2412@120, 0x0, 2.25", f.read())
+            with open(os.path.join(td, ".config/omarchy/shell.toml")) as f:
+                self.assertIn("size-horizontal = 56", f.read())
+            with open(os.path.join(td, ".config/omamobile/bar-cutout.json")) as f:
+                self.assertEqual(json.load(f), {"left": 30, "right": 30})
+            with open(os.path.join(td, ".config/omacam/lenses.toml")) as f:
+                lenses = f.read()
+                self.assertIn('id = "/andy/camera/0"', lenses)
+                self.assertIn('id = "/andy/camera/2"', lenses)
+                self.assertIn("mirror = true", lenses)
+
+    def test_square_corners_no_cutout_high_dpi_panel(self):
+        info = {
+            "device": "example-square",
+            "display": {
+                "widthPx": 1440,
+                "heightPx": 3120,
+                "refreshHz": 120,
+                "statusBarHeightPx": 0,
+                "cutoutRects": [],
+                "cornerRadiusPx": {"topLeft": 0, "topRight": 0, "bottomLeft": 0, "bottomRight": 0},
+            },
+            "cameras": [],
+        }
+        cfg = MOD.compute_display_config(info["display"])
+        self.assertEqual(cfg["scale"], 3.0)
+        self.assertEqual(cfg["sizeHorizontal"], 44)
+        self.assertEqual(cfg["cutoutLeft"], 0)
+        self.assertEqual(cfg["cutoutRight"], 0)
+
+    def test_autoconfig_lock_preserves_manual_user_overrides(self):
+        info = {"device": "locked", "display": {"widthPx": 1080, "heightPx": 2400, "refreshHz": 60}, "cameras": []}
+        with tempfile.TemporaryDirectory() as td:
+            lock_dir = os.path.join(td, ".config", "andy")
+            os.makedirs(lock_dir, exist_ok=True)
+            open(os.path.join(lock_dir, "autoconfig.lock"), "w").close()
+            self.assertFalse(MOD.apply_autoconfig(info, td, system_cutout_path=None))
+            self.assertFalse(os.path.exists(os.path.join(lock_dir, "display.lua")))
+
+
+if __name__ == "__main__":
+    unittest.main()

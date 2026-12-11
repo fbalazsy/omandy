@@ -26,6 +26,11 @@ if [[ "${ANDY_SESSION:-auto}" == "auto" ]]; then
 fi
 
 if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
+    # Auto-generate per-device display/cutout/camera configs from live AndyAgentCore hardware info.
+    if [[ -S "${ANDY_MCP_SOCK:-/run/andy/mcp.sock}" ]] && command -v andy-omamobile-autoconfig >/dev/null 2>&1; then
+        andy-omamobile-autoconfig >/dev/null 2>&1 || true
+    fi
+
     # Ensure vanilla omamobile lockscreen (Glance + touch PIN pad) is active in user state.
     if [[ -d /usr/share/omarchy ]]; then
         mkdir -p "$HOME/.local/state/omarchy/toggles" 2>/dev/null || true
