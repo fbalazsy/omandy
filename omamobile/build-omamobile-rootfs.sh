@@ -283,8 +283,11 @@ if command -v omamobile-setup-user >/dev/null 2>&1; then
     omamobile-setup-user || echo "warn: omamobile-setup-user returned non-zero, continuing"
 fi
 
-# Apply default Kanagawa theme when available
+# Apply default Kanagawa theme when available and regenerate Squeekboard CSS for it
 OMARCHY_THEME_HEADLESS=1 omarchy-theme-set "Kanagawa" || true
+if command -v omamobile-keyboard-theme >/dev/null 2>&1; then
+    omamobile-keyboard-theme --import || true
+fi
 if [[ -f /home/andy/.config/hypr/monitors.lua ]]; then
     sed -i 's/^local omarchy_monitor_scale = .*/local omarchy_monitor_scale = 2.25/' /home/andy/.config/hypr/monitors.lua
     sed -i 's/^local omarchy_gdk_scale = .*/local omarchy_gdk_scale = 2/' /home/andy/.config/hypr/monitors.lua

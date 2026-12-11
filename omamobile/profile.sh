@@ -31,6 +31,12 @@ if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
         andy-omamobile-autoconfig >/dev/null 2>&1 || true
     fi
 
+    # Keep Squeekboard keyboard.css + gtk-3.0 @import synchronized with the active Omarchy theme
+    # before Hyprland launches squeekboard (prevents stale Tokyo Night CSS after headless theme switches).
+    if command -v omamobile-keyboard-theme >/dev/null 2>&1; then
+        omamobile-keyboard-theme --import >/dev/null 2>&1 || true
+    fi
+
     # Ensure vanilla omamobile lockscreen (Glance + touch PIN pad) is active in user state.
     if [[ -d /usr/share/omarchy ]]; then
         mkdir -p "$HOME/.local/state/omarchy/toggles" 2>/dev/null || true

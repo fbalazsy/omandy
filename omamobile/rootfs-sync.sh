@@ -1717,6 +1717,131 @@ SQ_NUM_EOF
     chown -R "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local/share/squeekboard" 2>/dev/null || true
 fi
 
+# 6b. Fix live Omarchy theme switching (`quickshell` + Squeekboard):
+#     1) Wrap `/usr/local/bin/omarchy-shell` so `omarchy-theme-set` IPC always finds the active
+#        nested Hyprland `omarchy-shell-*.sock` (even when outer `WAYLAND_DISPLAY=wayland-0` is set).
+#     2) Add kernel-inotify `FileView` watchers on `theme.name` / `theme.generation` in `Color.qml`
+#        (zero polling, 0% CPU) so `Commons.Color` + `Style` always reload immediately on theme change.
+#     3) Ensure `~/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard` always runs
+#        `omamobile-keyboard-theme --import --restart` (with direct `setsid -f squeekboard` fallback)
+#        and sync `keyboard.css` + `gtk-3.0/gtk.css` `@import` at boot from the active theme.
+if [[ -x "$ROOTFS/usr/share/omarchy/bin/omarchy-shell" ]]; then
+    cat > "$ROOTFS/usr/local/bin/omarchy-shell" <<'OMSH_EOF'
+#!/usr/bin/env bash
+export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+cur_id=$(printf '%s\n%s' "$OMARCHY_PATH/shell" "${WAYLAND_DISPLAY:-}" | md5sum | cut -c1-16)
+if [[ ! -S "$runtime_dir/omarchy-shell-$cur_id.sock" ]]; then
+    for wl in "$runtime_dir"/wayland-[0-9]*; do
+        [[ -S "$wl" ]] || continue
+        wl_name="${wl##*/}"
+        cand_id=$(printf '%s\n%s' "$OMARCHY_PATH/shell" "$wl_name" | md5sum | cut -c1-16)
+        if [[ -S "$runtime_dir/omarchy-shell-$cand_id.sock" ]]; then
+            export WAYLAND_DISPLAY="$wl_name"
+            break
+        fi
+    done
+fi
+exec /usr/share/omarchy/bin/omarchy-shell "$@"
+OMSH_EOF
+    chmod 0755 "$ROOTFS/usr/local/bin/omarchy-shell"
+fi
+
+COLOR_QML="$ROOTFS/usr/share/omarchy/shell/Commons/Color.qml"
+if [[ -f "$COLOR_QML" ]] && ! grep -q "andy-theme-watch-v1" "$COLOR_QML"; then
+    python3 - "$COLOR_QML" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  property FileView shellFile: FileView {
+    id: shellFile
+    path: root.currentThemePath + "/shell.toml"
+    watchChanges: false
+    printErrors: false
+    onLoaded: root.loadShell(text())
+    onLoadFailed: root.loadShell("")
+  }"""
+new = """  property FileView shellFile: FileView {
+    id: shellFile
+    path: root.currentThemePath + "/shell.toml"
+    watchChanges: false
+    printErrors: false
+    onLoaded: root.loadShell(text())
+    onLoadFailed: root.loadShell("")
+  }
+  // andy-theme-watch-v1: kernel-inotify fallback so theme switches always reload
+  // colors.toml + shell.toml immediately even if an external IPC call timed out.
+  function reloadCurrentTheme() {
+    colorsFile.reload()
+    shellFile.reload()
+    Style.scheduleRefresh()
+  }
+  property FileView themeNameFile: FileView {
+    id: themeNameFile
+    path: root.stateHome + "/omarchy/current/theme.name"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: root.reloadCurrentTheme()
+  }
+  property FileView themeGenFile: FileView {
+    id: themeGenFile
+    path: root.stateHome + "/omarchy/current/theme.generation"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: root.reloadCurrentTheme()
+  }"""
+if old in t:
+    p.write_text(t.replace(old, new, 1))
+PY
+    rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+fi
+
+if [[ -d "$ROOTFS/home/andy" ]]; then
+    mkdir -p "$ROOTFS/home/andy/.config/omarchy/hooks/theme-set.d" \
+             "$ROOTFS/home/andy/.config/gtk-3.0" \
+             "$ROOTFS/home/andy/.local/state/omamobile"
+    rm -f "$ROOTFS/home/andy/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard"
+    cat > "$ROOTFS/home/andy/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard" <<'KBHOOK_EOF'
+#!/usr/bin/env bash
+# Regenerate Squeekboard CSS from the active Omarchy theme, guarantee gtk.css @import,
+# and restart Squeekboard cleanly in zero-systemd containers.
+if command -v omamobile-keyboard-theme >/dev/null 2>&1; then
+    omamobile-keyboard-theme --import --restart || true
+    sleep 0.4
+    if ! pgrep -x squeekboard >/dev/null 2>&1; then
+        setsid -f squeekboard >/dev/null 2>&1 </dev/null || true
+    fi
+fi
+KBHOOK_EOF
+    chmod 0755 "$ROOTFS/home/andy/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard"
+
+    # Also regenerate keyboard.css + gtk.css @import immediately at boot from active theme colors.toml
+    # so Squeekboard never boots with a stale Tokyo Night stylesheet.
+    if [[ -f "$ROOTFS/usr/bin/omamobile-keyboard-theme" && -f "$ROOTFS/home/andy/.local/state/omarchy/current/theme/colors.toml" ]]; then
+        OMAMOBILE_KEYBOARD_COLORS="$ROOTFS/home/andy/.local/state/omarchy/current/theme/colors.toml" \
+        OMAMOBILE_KEYBOARD_FONT="" \
+        python3 "$ROOTFS/usr/bin/omamobile-keyboard-theme" --print \
+            > "$ROOTFS/home/andy/.local/state/omamobile/keyboard.css.tmp" 2>/dev/null \
+            && mv -f "$ROOTFS/home/andy/.local/state/omamobile/keyboard.css.tmp" \
+                     "$ROOTFS/home/andy/.local/state/omamobile/keyboard.css" || rm -f "$ROOTFS/home/andy/.local/state/omamobile/keyboard.css.tmp"
+        python3 - "$ROOTFS/home/andy/.config/gtk-3.0/gtk.css" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+mark = "/* omamobile-keyboard-theme */"
+line = '@import url("file:///home/andy/.local/state/omamobile/keyboard.css"); ' + mark
+lines = p.read_text().splitlines() if p.exists() else []
+kept = [l for l in lines if mark not in l]
+new = [line] + kept
+if new != lines:
+    p.write_text("\n".join(new) + "\n")
+PY
+    fi
+    chown -R "$TARGET_UID:$TARGET_GID" \
+        "$ROOTFS/home/andy/.config/omarchy/hooks" \
+        "$ROOTFS/home/andy/.config/gtk-3.0" \
+        "$ROOTFS/home/andy/.local/state/omamobile" 2>/dev/null || true
+fi
+
 # 7. Firefox AutoConfig mobile viewport fit (~584 CSS px via layout.css.devPixelsPerPx=1.85 -> 0 right-edge clipping).
 FF_PREF_DIR="$ROOTFS/usr/lib/firefox/defaults/pref"
 FF_CFG="$ROOTFS/usr/lib/firefox/andy.cfg"
