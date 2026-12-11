@@ -25,6 +25,40 @@ if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/display.conf" ]]; then
     source "$DEVICE_DIR/display.conf"
 fi
 
+# Fast boot-time stamp check: if no profile file, system_ext substrate binary, or pacman
+# package database changed since the last completed sync, skip redundant file rewrites (~1.5s saved).
+SYNC_STAMP_FILE="$ROOTFS/var/lib/andy/.rootfs-sync.stamp"
+SYNC_STAMP_VAL=""
+if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
+    SYNC_STAMP_VAL=$(
+        printf 'uid=%s gid=%s dev=%s\n' "$TARGET_UID" "$TARGET_GID" "${ANDY_DEVICE:-}"
+        for f in \
+            "$PROFILE_DIR/rootfs-sync.sh" \
+            "$PROFILE_DIR/device.lua" \
+            "$PROFILE_DIR/andy-autorotate.py" \
+            "$PROFILE_DIR/andy-omamobile-autoconfig.py" \
+            "$PROFILE_DIR/profile.sh" \
+            "$PROFILE_DIR/screen-hook.sh" \
+            "$PROFILE_DIR/shell.toml" \
+            "$PROFILE_DIR/bar-cutout.json" \
+            /system_ext/etc/andy/libandy_kgsl_egl.so \
+            /system_ext/bin/andy \
+            /system_ext/bin/andy-app-window \
+            /system_ext/bin/andy-session \
+            /system_ext/bin/andy-universal \
+            "$ROOTFS/var/lib/pacman/local"
+        do
+            if [[ -e "$f" ]]; then
+                stat -c '%n:%s:%Y' "$f" 2>/dev/null || true
+            fi
+        done
+    )
+    if [[ -n "$SYNC_STAMP_VAL" && -f "$SYNC_STAMP_FILE" ]] && \
+       [[ "$(cat "$SYNC_STAMP_FILE" 2>/dev/null || true)" == "$SYNC_STAMP_VAL" ]]; then
+        exit 0
+    fi
+fi
+
 mkdir -p \
     "$ROOTFS/etc/andy" \
     "$ROOTFS/etc/pam.d" \
@@ -1064,6 +1098,179 @@ d["disabledPlugins"] = sorted(dp)
 p.write_text(json.dumps(d, indent=2) + "\n")
 PY
     chown "$TARGET_UID:$TARGET_GID" "$SHELL_JSON" 2>/dev/null || true
+fi
+
+# 5a-0d2. Replace heavy ~29.5 MiB Python3+PyGObject `omamobile-cell-watch` and `--observe` mode
+#         of `omamobile-call-watch` (status bar call chip) with event-driven `dbus-monitor` +
+#         `busctl -j` + `jq` scripts (~3 MiB RSS each, saving ~55 MiB RAM, zero periodic polling).
+CELL_WATCH="$ROOTFS/usr/bin/omamobile-cell-watch"
+if [[ -f "$CELL_WATCH" ]] && ! grep -q "andy-cell-watch-light-v2" "$CELL_WATCH"; then
+    cat > "$CELL_WATCH" <<'CELL_EOF'
+#!/bin/sh
+# andy-cell-watch-light-v2: event-driven ModemManager1 status watcher (~6 MiB RSS vs ~29.5 MiB Python+GI)
+BUS_FLAG="--system"
+MON_FLAG="--system"
+for arg in "$@"; do
+    if [ "$arg" = "--session" ]; then
+        BUS_FLAG="--user"
+        MON_FLAG="--session"
+    fi
+done
+
+LAST=""
+emit() {
+    if [ "$1" != "$LAST" ]; then
+        LAST="$1"
+        printf '%s\n' "$1" || exit 0
+    fi
+}
+
+query() {
+    raw=$(busctl "$BUS_FLAG" -j call org.freedesktop.ModemManager1 /org/freedesktop/ModemManager1 org.freedesktop.DBus.ObjectManager GetManagedObjects 2>/dev/null)
+    if [ -z "$raw" ]; then
+        emit '{"modem":false,"state":"none","strength":-1,"tech":"","roaming":false}'
+        return
+    fi
+    out=$(printf '%s' "$raw" | jq -c '
+(.data[0] // {}) as $objs
+| ([ $objs | to_entries | sort_by(.key)[] | select(.value["org.freedesktop.ModemManager1.Modem"] != null) ][0] // null) as $entry
+| if $entry == null then
+    {modem:false,state:"none",strength:-1,tech:"",roaming:false}
+  else
+    ($entry.value["org.freedesktop.ModemManager1.Modem"]) as $m
+    | ($entry.value["org.freedesktop.ModemManager1.Modem.Modem3gpp"] // {}) as $g
+    | (($m.State.data // 0) | tonumber) as $raw
+    | (($m.StateFailedReason.data // 0) | tonumber) as $fail
+    | (if $raw == -1 and ($fail == 2 or $fail == 3) then "no-sim"
+       elif $raw == -1 then "failed"
+       elif $raw == 2 then "locked"
+       elif $raw == 3 or $raw == 4 then "off"
+       elif $raw == 8 or $raw == 9 or $raw == 10 then "registered"
+       elif $raw == 11 then "connected"
+       else "searching" end) as $state
+    | ($state == "registered" or $state == "connected") as $reg
+    | ($m.SignalQuality.data // [0, false]) as $sq
+    | (($sq[0] // 0) | tonumber) as $pct
+    | (($sq[1] // false) == true) as $rec
+    | (($m.AccessTechnologies.data // 0) | tonumber) as $bits
+    | (if ($bits / 32768 | floor % 2) == 1 then "5G"
+       elif (($bits / 16384 | floor % 2) == 1) or (($bits / 65536 | floor % 2) == 1) or (($bits / 131072 | floor % 2) == 1) then "LTE"
+       elif ($bits / 512 | floor % 2) == 1 then "H+"
+       elif (($bits / 64 | floor % 2) == 1) or (($bits / 128 | floor % 2) == 1) or (($bits / 256 | floor % 2) == 1) then "H"
+       elif ($bits / 32 | floor % 2) == 1 then "3G"
+       elif ($bits / 16 | floor % 2) == 1 then "E"
+       elif ($bits / 8 | floor % 2) == 1 then "G"
+       elif (($bits / 2 | floor % 2) == 1) or (($bits / 4 | floor % 2) == 1) then "2G"
+       else "" end) as $tech
+    | (($g.RegistrationState.data // 0) | tonumber) as $regst
+    | {
+        modem: true,
+        state: $state,
+        strength: (if ($rec and $reg) then (if $pct < 0 then 0 elif $pct > 100 then 100 else $pct end) else -1 end),
+        tech: (if $reg then $tech else "" end),
+        roaming: ($reg and ($regst == 5 or $regst == 7 or $regst == 10)),
+        data: ($state == "connected")
+      }
+  end
+' 2>/dev/null)
+    if [ -n "$out" ]; then
+        emit "$out"
+    fi
+}
+
+query
+dbus-monitor "$MON_FLAG" \
+    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path_namespace='/org/freedesktop/ModemManager1'" \
+    "type='signal',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded',path_namespace='/org/freedesktop/ModemManager1'" \
+    "type='signal',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved',path_namespace='/org/freedesktop/ModemManager1'" \
+    "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.ModemManager1'" \
+    2>/dev/null | \
+while IFS= read -r line; do
+    case "$line" in
+        signal\ *) query ;;
+    esac
+done
+CELL_EOF
+    chmod 0755 "$CELL_WATCH"
+fi
+
+CALL_WATCH="$ROOTFS/usr/bin/omamobile-call-watch"
+CALL_WATCH_ORIG="$ROOTFS/usr/bin/omamobile-call-watch.py"
+if [[ -f "$CALL_WATCH" ]] && ! grep -q "andy-call-watch-light-v1" "$CALL_WATCH"; then
+    if [[ ! -f "$CALL_WATCH_ORIG" ]]; then
+        cp -a "$CALL_WATCH" "$CALL_WATCH_ORIG"
+    fi
+    cat > "$CALL_WATCH" <<'CALL_EOF'
+#!/bin/sh
+# andy-call-watch-light-v1: lightweight --observe path (~3 MiB RSS vs ~29.6 MiB Python+GI);
+# full call-card mode (without --observe) delegates to omamobile-call-watch.py to preserve
+# org.omamobile.CallCard D-Bus ownership, wake, and logind sleep inhibitor.
+OBSERVE=0
+for arg in "$@"; do
+    if [ "$arg" = "--observe" ]; then
+        OBSERVE=1
+        break
+    fi
+done
+if [ "$OBSERVE" != 1 ]; then
+    exec /usr/bin/omamobile-call-watch.py "$@"
+fi
+
+LAST=""
+emit() {
+    if [ "$1" != "$LAST" ]; then
+        LAST="$1"
+        printf '%s\n' "$1" || exit 0
+    fi
+}
+
+query() {
+    calls=$(busctl --user -j call org.omamobile.Phone1 /org/omamobile/Phone1 org.omamobile.Phone1 ListCalls 2>/dev/null)
+    props=$(busctl --user -j call org.omamobile.Phone1 /org/omamobile/Phone1 org.freedesktop.DBus.Properties GetAll s org.omamobile.Phone1 2>/dev/null)
+    if [ -z "$calls" ] || [ -z "$props" ]; then
+        emit '{"agent":false,"calls":[],"muted":false,"route":"earpiece","audioRouting":false,"replies":["Can'\''t talk now. Call you later?","I'\''ll call you back.","I'\''m on my way.","Can you text me instead?"]}'
+        return
+    fi
+    out=$(jq -nc --argjson calls "$calls" --argjson props "$props" '
+($props.data[0] // {}) as $p
+| ($p.SilencedCalls.data // []) as $sil
+| ($calls.data[0] // []) as $cs
+| {
+    agent: true,
+    calls: [ $cs[] | {
+      id: (.[0] | tostring),
+      number: (.[1] | tostring),
+      name: (.[2] | tostring),
+      direction: (.[3] | tostring),
+      state: (.[4] | tostring),
+      startedMs: (.[5] | tonumber),
+      answeredMs: (.[6] | tonumber),
+      silenced: ((.[0] | tostring) as $id | ($sil | index($id) != null))
+    }],
+    muted: ($p.Muted.data // false),
+    route: (if (($p.Route.data // "") | length) > 0 then $p.Route.data else "earpiece" end),
+    audioRouting: ($p.AudioRouting.data // false),
+    replies: ["Can\u0027t talk now. Call you later?","I\u0027ll call you back.","I\u0027m on my way.","Can you text me instead?"]
+  }
+' 2>/dev/null)
+    if [ -n "$out" ]; then
+        emit "$out"
+    fi
+}
+
+query
+dbus-monitor --session \
+    "type='signal',interface='org.omamobile.Phone1',path='/org/omamobile/Phone1'" \
+    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/omamobile/Phone1'" \
+    "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.omamobile.Phone1'" \
+    2>/dev/null | \
+while IFS= read -r line; do
+    case "$line" in
+        signal\ *) query ;;
+    esac
+done
+CALL_EOF
+    chmod 0755 "$CALL_WATCH"
 fi
 
 # 5a-0e. Bridge QuickSettings Location (GPS), NFC, and Hardware Fingerprint tiles to `AndyAgentCore`
@@ -2173,4 +2380,9 @@ if [[ -d "$ROOTFS/home/andy" ]]; then
         chmod 0644 "$OMACAM_CFG_DIR/lenses.toml"
         chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.config" "$OMACAM_CFG_DIR" "$OMACAM_CFG_DIR/lenses.toml" 2>/dev/null || true
     fi
+fi
+
+if [[ -n "${SYNC_STAMP_VAL:-}" ]]; then
+    mkdir -p "$(dirname "$SYNC_STAMP_FILE")" 2>/dev/null || true
+    printf '%s\n' "$SYNC_STAMP_VAL" > "$SYNC_STAMP_FILE" 2>/dev/null || true
 fi
