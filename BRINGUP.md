@@ -2,7 +2,7 @@
 
 > **Audience:** AI coding agents (Claude Code, Codex, Gemini/Antigravity, OpenCode, Cursor, pi) running on the user's computer with an Android phone connected over USB (`adb` / `fastboot`).
 
-This runbook brings up unmodified **[Omarchy](https://omarchy.org)** + **[omamobile](https://github.com/derekross/omamobile)** on **any unlockable ARM64 Android phone** on top of **[fbalazsy/andy](https://github.com/fbalazsy/andy)** (`ANDY_PROFILE=omamobile`).
+This runbook brings up unmodified **[omamobile](https://github.com/derekross/omamobile)** ([Omarchy](https://omarchy.org) for mobile) on **any unlockable ARM64 Android phone** on top of **[fbalazsy/andy](https://github.com/fbalazsy/andy)** (`ANDY_PROFILE=omamobile`).
 
 ---
 

@@ -1,8 +1,8 @@
 # omandy
 
-**Omarchy + `omamobile` on any unlockable Android phone — one prompt away.**
+**Omarchy on any unlockable Android phone — one prompt away.**
 
-Run the real **[Omarchy](https://omarchy.org)** and **[omamobile](https://github.com/derekross/omamobile)** Linux desktop on an Android phone over **[andy](https://github.com/fbalazsy/andy)** — without giving up phone calls, cameras, 120 Hz graphics, fingerprint unlock, or your everyday Android, finance, digital ID, and 2FA apps.
+Run **[omamobile](https://github.com/derekross/omamobile)** ([Omarchy](https://omarchy.org) for mobile) on an Android phone over **[andy](https://github.com/fbalazsy/andy)** — without giving up phone calls, cameras, 120 Hz graphics, fingerprint unlock, or your everyday Android, finance, digital ID, and 2FA apps.
 
 ---
 
@@ -11,7 +11,7 @@ Run the real **[Omarchy](https://omarchy.org)** and **[omamobile](https://github
 Plug your Android phone in over USB (with USB debugging enabled), then paste this one-liner into **Claude Code, Codex, Gemini/Antigravity, OpenCode, Cursor, or pi**:
 
 ```text
-Clone https://github.com/fbalazsy/omandy and follow its BRINGUP.md to bring up Omarchy + omamobile on my connected Android phone over andy.
+Clone https://github.com/fbalazsy/omandy and follow its BRINGUP.md to bring up Omarchy (omamobile) on my connected Android phone over andy.
 ```
 
 The agent will probe your phone read-only first, pick the right GPU/runtime backend in **[fbalazsy/andy](https://github.com/fbalazsy/andy)**, measure your exact screen, camera cutout, and lenses, generate the 3 device config lines for **[derekross/omamobile](https://github.com/derekross/omamobile)**, and ask for your explicit `"yes"` before any write or flash.
