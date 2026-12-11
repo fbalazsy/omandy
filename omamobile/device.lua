@@ -125,6 +125,9 @@ hl.config({
   },
 })
 
+-- Instant App Switcher mapping on the very first 120 Hz VSYNC (zero layer fade delay)
+pcall(hl.layer_rule, { match = { namespace = "^omamobile-switcher$" }, no_anim = true })
+
 -- 4. Start squeekboard OSK, omatel-agent, and andy-autorotate directly in zero-systemd containers
 -- (`omarchy-launch-shell` is started automatically by Omarchy's default/hypr/autostart.lua,
 -- and `andyd` is already started by andy-session).

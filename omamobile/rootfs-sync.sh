@@ -716,25 +716,177 @@ PY
     chmod 0644 "$LOCK_GLANCE"
 fi
 
-# 4c. Tapping a notification card on the Lockscreen (`LockGlance.qml`) slides straight to the
-#     PIN keypad (`glance.reveal()`) and launches the notification's app/deep-link immediately
-#     after successful unlock (`Service.qml:finishUnlock()`). Clears cleanly if unlock is cancelled.
+# 4c. Universal native-quality notification routing for BOTH Lockscreen (`LockGlance.qml`)
+#     and Notification Shade (`QuickSettings.qml`):
+#     1) `notifications/Service.qml` exposes `activateKey(key)` over `IpcRegistry` so tapping
+#        a live notification (e.g. `omatel-agent` Missed Call / SMS or Android `andyd`) runs its
+#        exact Freedesktop `ActionInvoked("default")` / `omarchy-exec-argv` and dismisses it.
+#     2) `/usr/local/bin/omamobile-open-notification` resolves history notifications (when the
+#        live D-Bus sender is gone) by focusing or launching the target `omamobile`, Linux, or
+#        Android (`andy-android-*.desktop`) app cleanly.
+#     3) `LockGlance.js` / `LockGlance.qml` / `lock/Service.qml` parse JSON-string `execArgv`
+#        properly (Omarchy 4.5 stores `execArgv` as a JSON string, not a JS array), slide straight
+#        to the PIN keypad, and route immediately upon unlock.
+cat > "$ROOTFS/usr/local/bin/omamobile-open-notification" <<'NOTIF_OPEN_EOF'
+#!/usr/bin/env bash
+# Focus or launch the target app for a notification (omamobile native, Linux, or Android).
+set -u
+APP="${1:-}"
+SUMMARY="${2:-}"
+[[ -n "$APP" ]] || exit 0
+
+app_lc="${APP,,}"
+app_clean="${APP% \[Android\]}"
+app_clean_lc="${app_clean,,}"
+
+launch_id() {
+    local id="$1"
+    if [[ -x /usr/bin/omamobile-launch ]]; then
+        exec /usr/bin/omamobile-launch app "$id"
+    fi
+    exec gtk-launch "$id"
+}
+
+# 1. Direct native telephony / core omamobile apps
+case "$app_clean_lc" in
+    phone|omaphone|org.omamobile.phone|calls|call)
+        launch_id "omaphone"
+        ;;
+    messages|omamessages|org.omamobile.messages|sms)
+        launch_id "omamessages"
+        ;;
+    camera|omacam|org.omamobile.camera)
+        launch_id "omacam"
+        ;;
+    settings|omamobile-settings)
+        launch_id "omamobile-settings"
+        ;;
+esac
+
+# 2. If a matching window is already open in Hyprland, focus it immediately
+if command -v hyprctl >/dev/null 2>&1 && command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
+    if hyprctl clients 2>/dev/null | grep -qiF "$app_clean"; then
+        omarchy-hyprland-focus-app "$app_clean" && exit 0
+    fi
+fi
+
+# 3. Resolve a .desktop entry by exact ID, Name=, or StartupWMClass= and launch via omamobile-launch
+for dir in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications; do
+    [[ -d "$dir" ]] || continue
+    if [[ -f "$dir/$app_clean.desktop" ]]; then
+        launch_id "$app_clean"
+    fi
+    if [[ -f "$dir/$app_clean_lc.desktop" ]]; then
+        launch_id "$app_clean_lc"
+    fi
+    if [[ -f "$dir/andy-android-$app_clean.desktop" ]]; then
+        launch_id "andy-android-$app_clean"
+    fi
+done
+
+for dir in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications; do
+    [[ -d "$dir" ]] || continue
+    for f in "$dir"/*.desktop; do
+        [[ -f "$f" ]] || continue
+        name_line=$(grep -m1 '^Name=' "$f" 2>/dev/null | cut -d= -f2- || true)
+        wm_line=$(grep -m1 '^StartupWMClass=' "$f" 2>/dev/null | cut -d= -f2- || true)
+        if [[ "${name_line,,}" == "$app_clean_lc" || "${name_line,,}" == "$app_lc" || "${wm_line,,}" == "$app_clean_lc" ]]; then
+            base="$(basename "$f" .desktop)"
+            launch_id "$base"
+        fi
+    done
+done
+
+# 4. Last resort: omarchy-hyprland-focus-app
+if command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
+    exec omarchy-hyprland-focus-app "$app_clean"
+fi
+NOTIF_OPEN_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/omamobile-open-notification"
+
+# Ensure x-scheme-handler/tel and x-scheme-handler/sms default to omaphone / omamessages
+# so Android Telecom/SMS backend notifications also route natively to omamobile apps.
+MIMEAPPS="$ROOTFS/home/andy/.config/mimeapps.list"
+mkdir -p "$(dirname "$MIMEAPPS")"
+if [[ ! -f "$MIMEAPPS" ]] || ! grep -q "x-scheme-handler/tel=omaphone.desktop" "$MIMEAPPS" 2>/dev/null; then
+    python3 - "$MIMEAPPS" <<'PY' 2>/dev/null || true
+import configparser, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+cp = configparser.RawConfigParser()
+cp.optionxform = str
+if p.exists():
+    cp.read(p)
+if not cp.has_section("Default Applications"):
+    cp.add_section("Default Applications")
+cp.set("Default Applications", "x-scheme-handler/tel", "omaphone.desktop")
+cp.set("Default Applications", "x-scheme-handler/sms", "omamessages.desktop")
+with p.open("w") as f:
+    cp.write(f, space_around_delimiters=False)
+PY
+    chown 1000:1000 "$MIMEAPPS" 2>/dev/null || true
+fi
+
+NOTIF_SVC="$ROOTFS/usr/share/omarchy/shell/plugins/notifications/Service.qml"
+if [[ -f "$NOTIF_SVC" ]] && ! grep -q "andy-notif-activate-key-v1" "$NOTIF_SVC"; then
+    python3 - "$NOTIF_SVC" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+anchor = """    function invokeLast(): string {
+      var key = service.newestLive()
+      if (!key) return "none"
+      service.activate(key, true)
+      return "ok"
+    }"""
+add = anchor + """
+
+    // andy-notif-activate-key-v1
+    function activateKey(key: string): string {
+      var k = String(key || "").replace(/\\.json$/, "")
+      if (!k || service.rowIndexFor(k) < 0) return "miss"
+      service.activate(k, true)
+      return "ok"
+    }"""
+if anchor in t:
+    p.write_text(t.replace(anchor, add, 1))
+PY
+    rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    chmod 0644 "$NOTIF_SVC"
+fi
+
 LOCK_DIR="$ROOTFS/usr/share/omarchy/shell/plugins/lock"
 if [[ -f "$LOCK_DIR/LockGlance.js" && -f "$LOCK_DIR/LockGlance.qml" && -f "$LOCK_DIR/LockView.qml" && -f "$LOCK_DIR/Service.qml" ]] \
-   && ! grep -q "andy-lock-notif-open-v1" "$LOCK_DIR/Service.qml"; then
+   && ! grep -q "andy-lock-notif-open-v2" "$LOCK_DIR/Service.qml"; then
     python3 - "$LOCK_DIR" <<'PY' 2>/dev/null || true
 import pathlib, sys
 d = pathlib.Path(sys.argv[1])
 
-# 1) LockGlance.js: preserve execArgv and rawApp on each card
+# 1) LockGlance.js: preserve key, parsed execArgv (JSON string or array), rawApp, and summary
 p_js = d / "LockGlance.js"
 t_js = p_js.read_text()
-old_js = '      file: NotificationLogic.popupFileName(e)\n    })'
-new_js = '      file: NotificationLogic.popupFileName(e),\n      execArgv: Array.isArray(e.execArgv) && e.execArgv.length > 0 ? e.execArgv : null,\n      rawApp: String(e.app || "")\n    })'
-if old_js in t_js and "execArgv:" not in t_js:
-    p_js.write_text(t_js.replace(old_js, new_js, 1))
+new_fields = (
+    '      file: NotificationLogic.popupFileName(e),\n'
+    '      key: String(e.key || ""),\n'
+    '      execArgv: (function(v) { if (Array.isArray(v) && v.length > 0) return v; '
+    'if (typeof v === "string" && v.trim().charAt(0) === "[") { try { var a = JSON.parse(v); '
+    'if (Array.isArray(a) && a.length > 0) return a } catch (_e) {} } return null })(e.execArgv),\n'
+    '      rawApp: String(e.app || ""),\n'
+    '      rawSummary: String(e.summary || "")\n'
+    '    })'
+)
+old_js_v1 = (
+    '      file: NotificationLogic.popupFileName(e),\n'
+    '      execArgv: Array.isArray(e.execArgv) && e.execArgv.length > 0 ? e.execArgv : null,\n'
+    '      rawApp: String(e.app || "")\n'
+    '    })'
+)
+old_js_orig = '      file: NotificationLogic.popupFileName(e)\n    })'
+if old_js_v1 in t_js:
+    p_js.write_text(t_js.replace(old_js_v1, new_fields, 1))
+elif old_js_orig in t_js:
+    p_js.write_text(t_js.replace(old_js_orig, new_fields, 1))
 
-# 2) LockView.qml: expose pendingNotifRequested(var argv) signal
+# 2) LockView.qml: expose pendingNotifRequested(var req) signal
 p_lv = d / "LockView.qml"
 t_lv = p_lv.read_text()
 if "signal pendingNotifRequested" not in t_lv:
@@ -742,16 +894,23 @@ if "signal pendingNotifRequested" not in t_lv:
     if anchor_lv in t_lv:
         p_lv.write_text(t_lv.replace(anchor_lv, anchor_lv + "\n  signal pendingNotifRequested(var argv)", 1))
 
-# 3) LockGlance.qml: tap on card queues argv and slides to PIN keypad; reset() clears it
+# 3) LockGlance.qml: tap on card queues full notification descriptor and slides to PIN keypad
 p_lg = d / "LockGlance.qml"
 t_lg = p_lg.read_text()
-if "function openCardAfterUnlock" not in t_lg:
-    t_lg = t_lg.replace(
-        "    expanded = ({})\n",
-        "    expanded = ({})\n    if (lock && typeof lock.pendingNotifRequested === \"function\") lock.pendingNotifRequested(null)\n",
-        1,
-    )
-    fn_add = """  function openCardAfterUnlock(data) {
+new_fn = """  function openCardAfterUnlock(data) {
+    var req = null
+    if (data) {
+      req = {
+        key: String(data.key || data.file || ""),
+        argv: Array.isArray(data.execArgv) && data.execArgv.length > 0 ? data.execArgv : null,
+        app: String(data.rawApp || data.app || ""),
+        summary: String(data.rawSummary || data.summary || "")
+      }
+    }
+    if (lock && typeof lock.pendingNotifRequested === "function") lock.pendingNotifRequested(req)
+    reveal()
+  }"""
+old_fn_v1 = """  function openCardAfterUnlock(data) {
     var argv = null
     if (data && Array.isArray(data.execArgv) && data.execArgv.length > 0) {
       argv = data.execArgv
@@ -760,33 +919,68 @@ if "function openCardAfterUnlock" not in t_lg:
     }
     if (lock && typeof lock.pendingNotifRequested === "function") lock.pendingNotifRequested(argv)
     reveal()
-  }
-
-  function toggleCard(file) {"""
-    t_lg = t_lg.replace("  function toggleCard(file) {", fn_add, 1)
+  }"""
+if old_fn_v1 in t_lg:
+    t_lg = t_lg.replace(old_fn_v1, new_fn, 1)
+elif "function openCardAfterUnlock" not in t_lg:
+    t_lg = t_lg.replace(
+        "    expanded = ({})\n",
+        "    expanded = ({})\n    if (lock && typeof lock.pendingNotifRequested === \"function\") lock.pendingNotifRequested(null)\n",
+        1,
+    )
+    t_lg = t_lg.replace("  function toggleCard(file) {", new_fn + "\n\n  function toggleCard(file) {", 1)
     t_lg = t_lg.replace("onCardClicked: glance.toggleCard(modelData.file)", "onCardClicked: glance.openCardAfterUnlock(modelData)")
     t_lg = t_lg.replace("if (card) glance.toggleCard(card.modelData.file)", "if (card) glance.openCardAfterUnlock(card.modelData)")
-    p_lg.write_text(t_lg)
+p_lg.write_text(t_lg)
 
-# 4) Service.qml: store pendingNotifArgv and launch it right after sessionLock.locked = false
+# 4) Service.qml: store pendingNotifArgv and route natively right after sessionLock.locked = false
 p_sv = d / "Service.qml"
 t_sv = p_sv.read_text()
-if "andy-lock-notif-open-v1" not in t_sv:
-    t_sv = t_sv.replace(
-        "  property int backgroundVersion: 0",
-        "  // andy-lock-notif-open-v1\n  property int backgroundVersion: 0\n  property var pendingNotifArgv: null",
-        1,
+if "andy-lock-notif-open-v2" not in t_sv:
+    if "andy-lock-notif-open-v1" in t_sv:
+        t_sv = t_sv.replace("// andy-lock-notif-open-v1", "// andy-lock-notif-open-v2", 1)
+    else:
+        t_sv = t_sv.replace(
+            "  property int backgroundVersion: 0",
+            "  // andy-lock-notif-open-v2\n  property int backgroundVersion: 0\n  property var pendingNotifArgv: null",
+            1,
+        )
+        t_sv = t_sv.replace(
+            "        keypad: root.keypad",
+            "        keypad: root.keypad\n        onPendingNotifRequested: function(argv) { root.pendingNotifArgv = argv }",
+            1,
+        )
+    dispatch_v2 = (
+        '    sessionLock.locked = false\n'
+        '    logEvent("unlocked")\n'
+        '    var _req = root.pendingNotifArgv\n'
+        '    root.pendingNotifArgv = null\n'
+        '    if (_req) {\n'
+        '      var _done = false\n'
+        '      var _k = typeof _req === "object" && !Array.isArray(_req) ? String(_req.key || "") : ""\n'
+        '      if (_k) {\n'
+        '        var _ar = Commons.IpcRegistry.call("notifications", "activateKey", [_k])\n'
+        '        _done = !!(_ar && _ar.ran && String(_ar.output || "").trim() === "ok")\n'
+        '      }\n'
+        '      if (!_done) {\n'
+        '        var _argv = Array.isArray(_req) ? _req : (_req.argv && Array.isArray(_req.argv) ? _req.argv : null)\n'
+        '        if (_argv && _argv.length > 0) Quickshell.execDetached(_argv)\n'
+        '        else if (_req.app) Quickshell.execDetached(["/usr/local/bin/omamobile-open-notification", String(_req.app), String(_req.summary || "")])\n'
+        '      }\n'
+        '    }'
     )
-    t_sv = t_sv.replace(
-        "    sessionLock.locked = false\n    logEvent(\"unlocked\")",
-        "    sessionLock.locked = false\n    logEvent(\"unlocked\")\n    var _openArgv = root.pendingNotifArgv\n    root.pendingNotifArgv = null\n    if (Array.isArray(_openArgv) && _openArgv.length > 0) Quickshell.execDetached(_openArgv)",
-        1,
+    old_dispatch_v1 = (
+        '    sessionLock.locked = false\n'
+        '    logEvent("unlocked")\n'
+        '    var _openArgv = root.pendingNotifArgv\n'
+        '    root.pendingNotifArgv = null\n'
+        '    if (Array.isArray(_openArgv) && _openArgv.length > 0) Quickshell.execDetached(_openArgv)'
     )
-    t_sv = t_sv.replace(
-        "        keypad: root.keypad",
-        "        keypad: root.keypad\n        onPendingNotifRequested: function(argv) { root.pendingNotifArgv = argv }",
-        1,
-    )
+    old_dispatch_orig = '    sessionLock.locked = false\n    logEvent("unlocked")'
+    if old_dispatch_v1 in t_sv:
+        t_sv = t_sv.replace(old_dispatch_v1, dispatch_v2, 1)
+    elif old_dispatch_orig in t_sv:
+        t_sv = t_sv.replace(old_dispatch_orig, dispatch_v2, 1)
     p_sv.write_text(t_sv)
 PY
     rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
@@ -952,7 +1146,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v10" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v11" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -989,7 +1183,7 @@ if p.name == "Launcher.qml":
         'if (!lockCheck.running) lockCheck.running = true',
         '{ var _lr = Commons.IpcRegistry.call("lock", "isLocked", []); root.sessionLocked = !!(_lr && _lr.ran && String(_lr.output).trim() === "true") }',
     )
-    # Home dock swipe-up: fire Switcher immediately at -24 dp during drag instead of waiting for finger lift
+    # Home dock swipe-up: zero-deadzone dragThreshold=4 and immediate Switcher summon at -14 dp
     old_dock_swipe = '''          property real swipeY: 0
           onActiveTranslationChanged: swipeY = activeTranslation.y
           onActiveChanged: {
@@ -999,11 +1193,12 @@ if p.name == "Launcher.qml":
             else if (swipeY < -24)
               Commons.IpcRegistry.call("shell", "summon", ["omamobile.switcher", "{}"])
           }'''
-    new_dock_swipe = '''          property real swipeY: 0
+    new_dock_swipe = '''          dragThreshold: 4
+          property real swipeY: 0
           property bool fired: false
           onActiveTranslationChanged: {
             swipeY = activeTranslation.y
-            if (!fired && swipeY < -24) {
+            if (!fired && swipeY < -14) {
               fired = true
               Commons.IpcRegistry.call("shell", "summon", ["omamobile.switcher", "{}"])
             }
@@ -1012,19 +1207,29 @@ if p.name == "Launcher.qml":
             if (active) { swipeY = 0; fired = false }
           }'''
     t = t.replace(old_dock_swipe, new_dock_swipe, 1)
-    # In-app bottom pill swipe-up: instant trigger at -36 dp (~81 px) and 60 ms hold (no 120 Hz jitter reset)
-    t = t.replace('if (swipeY < -120) {', 'if (swipeY < -36) {')
-    t = t.replace('if (swipeY < -85) {', 'if (swipeY < -36) {')
-    t = t.replace('if (swipeY < -55) {', 'if (swipeY < -36) {')
+    t = t.replace('if (!fired && swipeY < -24) {', 'if (!fired && swipeY < -14) {')
+    if 'dragThreshold: 4\n          property real swipeY: 0\n          property bool fired: false' not in t:
+        t = t.replace('          property real swipeY: 0\n          property bool fired: false', '          dragThreshold: 4\n          property real swipeY: 0\n          property bool fired: false', 1)
+    # In-app bottom pill swipe-up: dragThreshold=4, instant trigger at -18 dp (~40 px), 30 ms hold at -10 dp
+    t = t.replace('      id: swipe\n      target: null\n      xAxis.enabled: false', '      id: swipe\n      target: null\n      xAxis.enabled: false\n      dragThreshold: 4')
+    t = t.replace('if (swipeY < -120) {', 'if (swipeY < -18) {')
+    t = t.replace('if (swipeY < -85) {', 'if (swipeY < -18) {')
+    t = t.replace('if (swipeY < -55) {', 'if (swipeY < -18) {')
+    t = t.replace('if (swipeY < -36) {', 'if (swipeY < -18) {')
     t = t.replace(
         '} else if (swipeY < -24) {\n          hold.restart()',
-        '} else if (swipeY < -24) {\n          if (!hold.running) hold.start()',
+        '} else if (swipeY < -10) {\n          if (!hold.running) hold.start()',
     )
-    t = t.replace('    Timer {\n      id: hold\n      interval: 350', '    Timer {\n      id: hold\n      interval: 60')
-    t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 60')
-    t = t.replace('    Timer {\n      id: hold\n      interval: 90', '    Timer {\n      id: hold\n      interval: 60')
+    t = t.replace(
+        '} else if (swipeY < -24) {\n          if (!hold.running) hold.start()',
+        '} else if (swipeY < -10) {\n          if (!hold.running) hold.start()',
+    )
+    t = t.replace('    Timer {\n      id: hold\n      interval: 350', '    Timer {\n      id: hold\n      interval: 30')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 30')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 90', '    Timer {\n      id: hold\n      interval: 30')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 60', '    Timer {\n      id: hold\n      interval: 30')
 
-# 3b. Switcher.qml: in-process `Hyprland.dispatch` + snappy 100ms card snap & 120ms reveal
+# 3b. Switcher.qml: in-process `Hyprland.dispatch` + zero-blocking frame 1 (only capture visible card + neighbor)
 if p.name == "Switcher.qml":
     t = t.replace(
         'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \\"empty\\" })"])',
@@ -1034,7 +1239,12 @@ if p.name == "Switcher.qml":
         'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })"])',
         'Hyprland.dispatch("hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })")',
     )
-    t = t.replace('highlightMoveDuration: 180', 'highlightMoveDuration: 100\n      cacheBuffer: Math.max(400, width * 2)')
+    t = t.replace('highlightMoveDuration: 180', 'highlightMoveDuration: 100\n      cacheBuffer: 0')
+    t = t.replace('cacheBuffer: Math.max(400, width * 2)', 'cacheBuffer: 0')
+    t = t.replace(
+        'captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null',
+        'captureSource: root.opened && !root.closingAll && !card.closing && Math.abs(slot.index - cards.currentIndex) <= 1 ? slot.modelData : null',
+    )
     t = t.replace('NumberAnimation { duration: 220; easing.type: Easing.OutCubic }', 'NumberAnimation { duration: 120; easing.type: Easing.OutCubic }')
 
 # 3c. Home.qml: disable 2s `/sys/class/backlight/*/bl_power` polling timer when Android owns OLED power
@@ -1092,6 +1302,25 @@ if p.name == "QuickSettings.qml":
     notificationsLater.restart()
   }"""
     t = t.replace(old_clear, new_clear, 1)
+    old_open_notif = """  function openNotification(entry) {
+    var argv = NotificationsModel.tapArgv(entry)
+    if (!argv) return
+    root.dismiss()
+    Quickshell.execDetached(argv)
+  }"""
+    new_open_notif = """  function openNotification(entry) {
+    if (!entry) return
+    root.dismiss()
+    var k = String(entry.key || entry.file || "")
+    if (k) {
+      var ar = Commons.IpcRegistry.call("notifications", "activateKey", [k])
+      if (ar && ar.ran && String(ar.output || "").trim() === "ok") return
+    }
+    var argv = NotificationsModel.execArgv(entry.execArgv)
+    if (argv && argv.length > 0) { Quickshell.execDetached(argv); return }
+    if (entry.app) Quickshell.execDetached(["/usr/local/bin/omamobile-open-notification", String(entry.app), String(entry.summary || "")])
+  }"""
+    t = t.replace(old_open_notif, new_open_notif, 1)
 
 # 6. TogglesWidget.qml: in-process tap + DND read
 if p.name == "TogglesWidget.qml":
@@ -1109,7 +1338,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v10\n" + t)
+    p.write_text("// andy-ipc-inproc-v11\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
