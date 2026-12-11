@@ -43,6 +43,7 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             "$PROFILE_DIR/shell.toml" \
             "$PROFILE_DIR/bar-cutout.json" \
             /system_ext/etc/andy/libandy_kgsl_egl.so \
+            /system_ext/etc/andy/andy_drv_video.so \
             /system_ext/bin/andy \
             /system_ext/bin/andy-app-window \
             /system_ext/bin/andy-session \
@@ -73,6 +74,11 @@ mkdir -p \
 if [[ -f /system_ext/etc/andy/libandy_kgsl_egl.so ]]; then
     cp -f /system_ext/etc/andy/libandy_kgsl_egl.so "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
     chmod 0755 "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
+fi
+if [[ -f /system_ext/etc/andy/andy_drv_video.so ]]; then
+    mkdir -p "$ROOTFS/usr/lib/dri"
+    cp -f /system_ext/etc/andy/andy_drv_video.so "$ROOTFS/usr/lib/dri/andy_drv_video.so"
+    chmod 0755 "$ROOTFS/usr/lib/dri/andy_drv_video.so"
 fi
 for sys_bin in andy andy-app-window andy-session andy-universal; do
     if [[ -x "/system_ext/bin/$sys_bin" ]]; then
