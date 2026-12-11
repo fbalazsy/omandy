@@ -440,7 +440,51 @@ if [[ -f "$PROFILE_DIR/screen-hook.sh" ]]; then
     chmod 0755 "$ROOTFS/etc/andy/screen-hook.sh"
 fi
 if [[ -f "$PROFILE_DIR/andy-autorotate.py" ]]; then
-    cp -f "$PROFILE_DIR/andy-autorotate.py" "$ROOTFS/usr/local/bin/andy-autorotate"
+    cp -f "$PROFILE_DIR/andy-autorotate.py" "$ROOTFS/usr/local/bin/andy-autorotate.py"
+    chmod 0755 "$ROOTFS/usr/local/bin/andy-autorotate.py"
+    cat > "$ROOTFS/usr/local/bin/andy-apply-transform" <<'ROT_SET_EOF'
+#!/bin/sh
+# Apply display transform (0..3) and sync touch transform in Hyprland.
+t="${1:-0}"
+mon=$(hyprctl monitors -j 2>/dev/null | jq -r '.[0].name // empty')
+[ -n "$mon" ] || exit 1
+mode=$(hyprctl monitors -j 2>/dev/null | jq -r '.[0] | "\(.width)x\(.height)@\(.refreshRate | floor)"')
+scale=$(hyprctl monitors -j 2>/dev/null | jq -r '.[0].scale // "auto"')
+hyprctl --batch "keyword monitor ${mon},${mode},0x0,${scale},transform,${t} ; keyword input:touchdevice:transform ${t}" >/dev/null 2>&1
+ROT_SET_EOF
+    chmod 0755 "$ROOTFS/usr/local/bin/andy-apply-transform"
+    cat > "$ROOTFS/usr/local/bin/andy-is-locked" <<'ROT_LCK_EOF'
+#!/bin/sh
+omarchy-shell lock isLocked 2>/dev/null || echo false
+ROT_LCK_EOF
+    chmod 0755 "$ROOTFS/usr/local/bin/andy-is-locked"
+    cat > "$ROOTFS/usr/local/bin/andy-autorotate" <<'ROT_EOF'
+#!/bin/sh
+# andy-autorotate-rust-v1: zero-Python event-driven orientation daemon (~2.8 MiB RSS vs ~20.5 MiB Python+dbus-monitor+inotifywait)
+if [ $# -eq 0 ] && command -v andy >/dev/null 2>&1; then
+    state_dir="${XDG_STATE_HOME:-$HOME/.local/state}"
+    rdir="${XDG_RUNTIME_DIR:-/tmp}"
+    sock=""
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        sock="$rdir/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+    fi
+    if [ -n "$sock" ]; then
+        exec andy orient-daemon \
+            --lock-file "$state_dir/omamobile/rotation-lock" \
+            --hint-dir "$rdir/andy-orient" \
+            --window-socket "$sock" \
+            --set-cmd /usr/local/bin/andy-apply-transform \
+            --is-locked-cmd /usr/local/bin/andy-is-locked
+    else
+        exec andy orient-daemon \
+            --lock-file "$state_dir/omamobile/rotation-lock" \
+            --hint-dir "$rdir/andy-orient" \
+            --set-cmd /usr/local/bin/andy-apply-transform \
+            --is-locked-cmd /usr/local/bin/andy-is-locked
+    fi
+fi
+exec /usr/local/bin/andy-autorotate.py "$@"
+ROT_EOF
     chmod 0755 "$ROOTFS/usr/local/bin/andy-autorotate"
 fi
 if [[ -f "$PROFILE_DIR/andy-omamobile-autoconfig.py" ]]; then
