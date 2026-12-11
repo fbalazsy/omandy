@@ -1175,7 +1175,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v14" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v15" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -1239,8 +1239,11 @@ if p.name == "Launcher.qml":
     t = t.replace('if (!fired && swipeY < -24) {', 'if (!fired && swipeY < -14) {')
     if 'dragThreshold: 4\n          property real swipeY: 0\n          property bool fired: false' not in t:
         t = t.replace('          property real swipeY: 0\n          property bool fired: false', '          dragThreshold: 4\n          property real swipeY: 0\n          property bool fired: false', 1)
-    # In-app bottom pill swipe-up: dragThreshold=4, instant trigger at -18 dp (~40 px), 30 ms hold at -10 dp
-    t = t.replace('      id: swipe\n      target: null\n      xAxis.enabled: false', '      id: swipe\n      target: null\n      xAxis.enabled: false\n      dragThreshold: 4')
+    # In-app bottom pill swipe-up: dragThreshold=4 (guarded + deduplicated!), instant trigger at -18 dp, 30 ms hold at -10 dp
+    if '      id: swipe\n      target: null\n      xAxis.enabled: false\n      dragThreshold: 4' not in t:
+        t = t.replace('      id: swipe\n      target: null\n      xAxis.enabled: false', '      id: swipe\n      target: null\n      xAxis.enabled: false\n      dragThreshold: 4')
+    # Repair any duplicate `dragThreshold: 4` bindings from earlier v11-v14 runs on userdata
+    t = re.sub(r'(\n[ \t]*dragThreshold: 4){2,}', r'\1', t)
     t = t.replace('if (swipeY < -120) {', 'if (swipeY < -18) {')
     t = t.replace('if (swipeY < -85) {', 'if (swipeY < -18) {')
     t = t.replace('if (swipeY < -55) {', 'if (swipeY < -18) {')
@@ -1278,8 +1281,8 @@ if p.name == "Launcher.qml":
         '      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode": case "closelayer":\n        Hyprland.refreshToplevels(); root.hyprRevision++; hyprRefresh.restart()',
     )
     t = t.replace(
-        'WlrLayershell.namespace: "omamobile-home-strip"\n      // Bottom, under the keyboard\'s Top: see the comment above.\n      WlrLayershell.layer: WlrLayer.Bottom',
         'WlrLayershell.namespace: "omamobile-home-strip"\n      // Top when OSK is closed so no app/post-call surface can cover the pill; Bottom under OSK.\n      WlrLayershell.layer: root.oskOpen ? WlrLayer.Bottom : WlrLayer.Top',
+        'WlrLayershell.namespace: "omamobile-home-strip"\n      // Bottom, under the keyboard\'s Top: see the comment above.\n      WlrLayershell.layer: WlrLayer.Bottom',
     )
 
 # 3b. Switcher.qml: in-process `Hyprland.dispatch` + zero-blocking frame 1 (only capture visible card + neighbor)
@@ -1391,7 +1394,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v14\n" + t)
+    p.write_text("// andy-ipc-inproc-v15\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
