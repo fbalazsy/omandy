@@ -32,24 +32,31 @@ if [[ "${ANDY_SESSION:-auto}" == "auto" ]]; then
 fi
 
 if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
-    # Auto-generate per-device display/cutout/camera configs from live AndyAgentCore hardware info.
-    if [[ -S "${ANDY_MCP_SOCK:-/run/andy/mcp.sock}" ]] && command -v andy-omamobile-autoconfig >/dev/null 2>&1; then
-        andy-omamobile-autoconfig >/dev/null 2>&1 || true
+    # Auto-generate per-device display/cutout/camera configs once from live AndyBridge hardware info
+    # (skip Python startup on subsequent boots once generated).
+    if [[ ! -f "$HOME/.config/andy/display.lua" || ! -f "$HOME/.config/omamobile/bar-cutout.json" ]]; then
+        if [[ -S "${ANDY_MCP_SOCK:-/run/andy/mcp.sock}" ]] && command -v andy-omamobile-autoconfig >/dev/null 2>&1; then
+            andy-omamobile-autoconfig >/dev/null 2>&1 || true
+        fi
     fi
 
     # Keep Squeekboard keyboard.css + gtk-3.0 @import synchronized with the active Omarchy theme
-    # before Hyprland launches squeekboard (prevents stale Tokyo Night CSS after headless theme switches).
+    # only when missing or older than the active theme symlink (zero Python cost on steady boots).
     if command -v omamobile-keyboard-theme >/dev/null 2>&1; then
-        omamobile-keyboard-theme --import >/dev/null 2>&1 || true
+        _gtk_css="$HOME/.config/gtk-3.0/gtk.css"
+        _cur_theme="$HOME/.config/omarchy/current/theme"
+        if [[ ! -f "$_gtk_css" ]] || [[ -e "$_cur_theme" && "$_cur_theme" -nt "$_gtk_css" ]]; then
+            omamobile-keyboard-theme --import >/dev/null 2>&1 || true
+        fi
     fi
 
     # Ensure vanilla omamobile lockscreen (Glance + touch PIN pad) is active in user state.
     if [[ -d /usr/share/omarchy ]]; then
-        mkdir -p "$HOME/.local/state/omarchy/toggles" 2>/dev/null || true
+        [[ -d "$HOME/.local/state/omarchy/toggles" ]] || mkdir -p "$HOME/.local/state/omarchy/toggles" 2>/dev/null || true
         [[ -f "$HOME/.local/state/omarchy/toggles/lock-keypad" ]] || touch "$HOME/.local/state/omarchy/toggles/lock-keypad" 2>/dev/null || true
         [[ -f "$HOME/.local/state/omarchy/toggles/lock-on-start" ]] || touch "$HOME/.local/state/omarchy/toggles/lock-on-start" 2>/dev/null || true
-        if [[ -f "$HOME/.config/omarchy/shell.json" ]] && command -v jq >/dev/null 2>&1; then
-            if [[ "$(jq -r '.idle.lock // 0' "$HOME/.config/omarchy/shell.json" 2>/dev/null)" == "0" ]]; then
+        if [[ -f "$HOME/.config/omarchy/shell.json" ]] && grep -q '"lock":[[:space:]]*0\b' "$HOME/.config/omarchy/shell.json" 2>/dev/null; then
+            if command -v jq >/dev/null 2>&1; then
                 jq '.idle.lock = 60' "$HOME/.config/omarchy/shell.json" > "$HOME/.config/omarchy/shell.json.tmp" 2>/dev/null \
                     && mv -f "$HOME/.config/omarchy/shell.json.tmp" "$HOME/.config/omarchy/shell.json" 2>/dev/null || true
             fi
@@ -59,7 +66,8 @@ if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
     # Android PowerManager + andy-linuxd cgroup.freeze own physical OLED power. Prevent
     # omarchy-shell's 5s desktop blank helper from issuing `hyprctl dispatch dpms disable`
     # while the physical OLED is awake.
-    if [[ -x /usr/share/omarchy/bin/omarchy-brightness-display ]]; then
+    if [[ ! -x "$HOME/.local/bin/omarchy-brightness-display" && -x /usr/share/omarchy/bin/omarchy-brightness-display ]]; then
+        mkdir -p "$HOME/.local/bin" 2>/dev/null || true
         cat > "$HOME/.local/bin/omarchy-brightness-display" <<'BRIGHT_EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "off" ]]; then
