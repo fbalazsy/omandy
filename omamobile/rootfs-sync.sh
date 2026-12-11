@@ -1190,6 +1190,64 @@ PY
     fi
 done
 
+# 5a-2b. Add an always-on-top bottom-edge swipe-up dismiss strip to QuickSettings `PanelWindow`
+#        so swiping up from the bottom edge always dismisses the notification shade even when
+#        `shadeList` has 10+ scrollable notifications filling the screen.
+for qsrel in \
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.quicksettings/QuickSettings.qml"; do
+    qsp="$ROOTFS/$qsrel"
+    if [[ -f "$qsp" ]] && ! grep -q "andy-bottom-edge-dismiss-v1" "$qsp"; then
+        python3 - "$qsp" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+# Inject right before the closing brace of PanelWindow { id: window ... }
+# (the second-to-last '}' in QuickSettings.qml).
+last = t.rfind("}")
+win_end = t.rfind("}", 0, last)
+if win_end > 0:
+    pill = """
+    // andy-bottom-edge-dismiss-v1: always-reachable Android-style bottom swipe-up dismiss strip
+    Item {
+      id: bottomDismissStrip
+      visible: root.opened && !root.editing
+      z: 200
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      height: Math.max(48, Style.space(52))
+
+      Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Math.max(8, Style.space(10))
+        width: Style.space(96)
+        height: Math.max(4, Style.space(4))
+        radius: height / 2
+        color: Util.alpha(root.foreground, 0.45)
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        property real startY: 0
+        onPressed: function(mouse) { startY = mouse.y; drag.offset = 0 }
+        onPositionChanged: function(mouse) { drag.offset = Math.min(0, mouse.y - startY) }
+        onReleased: {
+          if (drag.offset < -Style.space(28)) root.dismiss()
+          drag.offset = 0
+        }
+        onCanceled: drag.offset = 0
+      }
+    }
+"""
+    p.write_text(t[:win_end] + pill + t[win_end:])
+PY
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
 # 5a-3. Wire QuickSettings Media, Ring/Vibrate, and Call volume sliders + DND ringer silence
 #       directly to Android AudioManager via `/usr/local/bin/omarchy-audio-output-volume`
 #       (event-driven on sheet open / user action; zero background polling).
