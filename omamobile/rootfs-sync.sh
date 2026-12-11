@@ -1758,32 +1758,23 @@ BR_EOF
 fi
 
 COLOR_QML="$ROOTFS/usr/share/omarchy/shell/Commons/Color.qml"
-if [[ -f "$COLOR_QML" ]] && ! grep -q "andy-theme-watch-v1" "$COLOR_QML"; then
+if [[ -f "$COLOR_QML" ]] && ! grep -q "andy-theme-watch-v2" "$COLOR_QML"; then
     python3 - "$COLOR_QML" <<'PY' 2>/dev/null || true
-import pathlib, sys
+import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = """  property FileView shellFile: FileView {
-    id: shellFile
-    path: root.currentThemePath + "/shell.toml"
-    watchChanges: false
-    printErrors: false
-    onLoaded: root.loadShell(text())
-    onLoadFailed: root.loadShell("")
-  }"""
-new = """  property FileView shellFile: FileView {
-    id: shellFile
-    path: root.currentThemePath + "/shell.toml"
-    watchChanges: false
-    printErrors: false
-    onLoaded: root.loadShell(text())
-    onLoadFailed: root.loadShell("")
-  }
-  // andy-theme-watch-v1: kernel-inotify fallback so theme switches always reload
-  // colors.toml + shell.toml immediately even if an external IPC call timed out.
+# Strip any previous v1 block cleanly
+t = re.sub(r'\n  // andy-theme-watch-v1:.*?property FileView themeGenFile: FileView \{.*?\n  \}\n', '\n', t, flags=re.S)
+idx = t.rfind("}")
+if idx > 0:
+    snippet = """
+  // andy-theme-watch-v2: kernel-inotify fallback so theme switches always reload
+  // colors.toml + shell.toml from the new directory inode immediately.
   function reloadCurrentTheme() {
-    colorsFile.reload()
-    shellFile.reload()
+    colorsFile.path = ""
+    colorsFile.path = root.currentThemePath + "/colors.toml"
+    shellFile.path = ""
+    shellFile.path = root.currentThemePath + "/shell.toml"
     Style.scheduleRefresh()
   }
   property FileView themeNameFile: FileView {
@@ -1799,9 +1790,9 @@ new = """  property FileView shellFile: FileView {
     watchChanges: true
     printErrors: false
     onFileChanged: root.reloadCurrentTheme()
-  }"""
-if old in t:
-    p.write_text(t.replace(old, new, 1))
+  }
+"""
+    p.write_text(t[:idx] + snippet + t[idx:])
 PY
     rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
 fi
@@ -1813,8 +1804,16 @@ if [[ -d "$ROOTFS/home/andy" ]]; then
     rm -f "$ROOTFS/home/andy/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard"
     cat > "$ROOTFS/home/andy/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard" <<'KBHOOK_EOF'
 #!/usr/bin/env bash
-# Regenerate Squeekboard CSS from the active Omarchy theme, guarantee gtk.css @import,
+# Push the new palette to the running omarchy-shell immediately, regenerate
+# Squeekboard CSS from the active Omarchy theme, guarantee gtk.css @import,
 # and restart Squeekboard cleanly in zero-systemd containers.
+theme_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme"
+if [[ -f "$theme_dir/colors.toml" && -x /usr/local/bin/omarchy-shell ]]; then
+    colors_b64=$(base64 -w 0 "$theme_dir/colors.toml" 2>/dev/null || true)
+    shell_b64=""
+    [[ -f "$theme_dir/shell.toml" ]] && shell_b64=$(base64 -w 0 "$theme_dir/shell.toml" 2>/dev/null || true)
+    /usr/local/bin/omarchy-shell -q shell applyTheme "$colors_b64" "$shell_b64" || true
+fi
 if command -v omamobile-keyboard-theme >/dev/null 2>&1; then
     omamobile-keyboard-theme --import --restart || true
     sleep 0.4
