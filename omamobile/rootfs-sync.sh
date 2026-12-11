@@ -347,6 +347,8 @@ QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 NO_AT_BRIDGE=1
 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
+GIO_USE_VFS=local
+GTK_USE_PORTAL=0
 SHENV_EOF
 elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
@@ -365,6 +367,8 @@ QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 NO_AT_BRIDGE=1
 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
+GIO_USE_VFS=local
+GTK_USE_PORTAL=0
 SHENV_EOF
 else
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<'SHENV_EOF'
@@ -377,6 +381,8 @@ QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 NO_AT_BRIDGE=1
 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
+GIO_USE_VFS=local
+GTK_USE_PORTAL=0
 SHENV_EOF
 fi
 chmod 0644 "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf"
@@ -1196,24 +1202,33 @@ fi
 
 CALL_WATCH="$ROOTFS/usr/bin/omamobile-call-watch"
 CALL_WATCH_ORIG="$ROOTFS/usr/bin/omamobile-call-watch.py"
-if [[ -f "$CALL_WATCH" ]] && ! grep -q "andy-call-watch-light-v1" "$CALL_WATCH"; then
+if [[ -f "$CALL_WATCH" ]] && ! grep -q "andy-call-watch-light-v2" "$CALL_WATCH"; then
     if [[ ! -f "$CALL_WATCH_ORIG" ]]; then
         cp -a "$CALL_WATCH" "$CALL_WATCH_ORIG"
     fi
     cat > "$CALL_WATCH" <<'CALL_EOF'
 #!/bin/sh
-# andy-call-watch-light-v1: lightweight --observe path (~3 MiB RSS vs ~29.6 MiB Python+GI);
-# full call-card mode (without --observe) delegates to omamobile-call-watch.py to preserve
-# org.omamobile.CallCard D-Bus ownership, wake, and logind sleep inhibitor.
+# andy-call-watch-light-v2: event-driven omatel Phone1 watcher (~6 MiB RSS vs ~29.6 MiB Python+GI)
+# Handles both --observe (status bar chip) and full call-card mode (holding org.omamobile.CallCard
+# via `andy dbus hold` and waking the display on unsilenced IncomingCall).
 OBSERVE=0
+DO_WAKE=1
 for arg in "$@"; do
-    if [ "$arg" = "--observe" ]; then
-        OBSERVE=1
-        break
-    fi
+    case "$arg" in
+        --observe) OBSERVE=1; DO_WAKE=0 ;;
+        --no-wake) DO_WAKE=0 ;;
+    esac
 done
+
+HOLDER_PID=""
 if [ "$OBSERVE" != 1 ]; then
-    exec /usr/bin/omamobile-call-watch.py "$@"
+    if command -v andy >/dev/null 2>&1; then
+        andy dbus hold org.omamobile.CallCard >/dev/null 2>&1 &
+        HOLDER_PID=$!
+        trap '[ -n "$HOLDER_PID" ] && kill "$HOLDER_PID" 2>/dev/null || true' EXIT INT TERM
+    elif [ -x /usr/bin/omamobile-call-watch.py ]; then
+        exec /usr/bin/omamobile-call-watch.py "$@"
+    fi
 fi
 
 LAST=""
@@ -1224,7 +1239,15 @@ emit() {
     fi
 }
 
+wake_display() {
+    out=$(omarchy-shell lock wake 2>/dev/null | tr -d '\r\n')
+    if [ "$out" != "ok" ]; then
+        omarchy-brightness-display on >/dev/null 2>&1 || true
+    fi
+}
+
 query() {
+    is_incoming="${1:-0}"
     calls=$(busctl --user -j call org.omamobile.Phone1 /org/omamobile/Phone1 org.omamobile.Phone1 ListCalls 2>/dev/null)
     props=$(busctl --user -j call org.omamobile.Phone1 /org/omamobile/Phone1 org.freedesktop.DBus.Properties GetAll s org.omamobile.Phone1 2>/dev/null)
     if [ -z "$calls" ] || [ -z "$props" ]; then
@@ -1255,10 +1278,15 @@ query() {
 ' 2>/dev/null)
     if [ -n "$out" ]; then
         emit "$out"
+        if [ "$is_incoming" = 1 ] && [ "$DO_WAKE" = 1 ]; then
+            if printf '%s' "$out" | jq -e '.calls | any((.state == "ringing-in" or .state == "waiting") and (.silenced | not))' >/dev/null 2>&1; then
+                wake_display &
+            fi
+        fi
     fi
 }
 
-query
+query 0
 dbus-monitor --session \
     "type='signal',interface='org.omamobile.Phone1',path='/org/omamobile/Phone1'" \
     "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/omamobile/Phone1'" \
@@ -1266,11 +1294,45 @@ dbus-monitor --session \
     2>/dev/null | \
 while IFS= read -r line; do
     case "$line" in
-        signal\ *) query ;;
+        signal\ *member=IncomingCall*) query 1 ;;
+        signal\ *) query 0 ;;
     esac
 done
 CALL_EOF
     chmod 0755 "$CALL_WATCH"
+fi
+
+# 5a-0d3. Ensure /usr/local/bin/systemd-cat uses direct `exec` (no lingering bash wrapper process).
+SYSCAT="$ROOTFS/usr/local/bin/systemd-cat"
+if [[ -f "$SYSCAT" ]] && ! grep -q "andy-systemd-cat-exec-v1" "$SYSCAT"; then
+    cat > "$SYSCAT" <<'SC_EOF'
+#!/usr/bin/env bash
+# andy-systemd-cat-exec-v1
+if [[ -S /run/systemd/journal/stdout && -x /usr/bin/systemd-cat ]]; then
+    exec /usr/bin/systemd-cat "$@"
+fi
+tag="systemd-cat"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -t) tag="${2:-systemd-cat}"; shift 2 ;;
+        -t*) tag="${1#-t}"; shift ;;
+        --identifier=*) tag="${1#*=}"; shift ;;
+        --identifier) tag="${2:-systemd-cat}"; shift 2 ;;
+        -p|--priority|--stderr-priority) shift 2 ;;
+        -p*|--priority=*|--stderr-priority=*|--level-prefix=*) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+log_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/andy"
+mkdir -p "$log_dir" 2>/dev/null || log_dir="/tmp"
+if [[ $# -eq 0 ]]; then
+    exec cat >>"$log_dir/${tag}.log"
+fi
+exec "$@" >>"$log_dir/${tag}.log" 2>&1
+SC_EOF
+    chmod 0755 "$SYSCAT"
 fi
 
 # 5a-0e. Bridge QuickSettings Location (GPS), NFC, and Hardware Fingerprint tiles to `AndyAgentCore`

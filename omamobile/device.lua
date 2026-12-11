@@ -49,6 +49,8 @@ hl.env("NODEVICE_SELECT", "1")
 hl.env("VK_LOADER_LAYERS_DISABLE", "~implicit~")
 hl.env("NO_AT_BRIDGE", "1")
 hl.env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "0")
+hl.env("GIO_USE_VFS", "local")
+hl.env("GTK_USE_PORTAL", "0")
 
 if path_exists("/dev/dri/renderD128") then
   hl.env("QSG_RHI_BACKEND", "vulkan")
