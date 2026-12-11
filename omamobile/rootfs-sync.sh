@@ -334,17 +334,16 @@ chmod 0755 "$ROOTFS/usr/local/bin/omarchy-audio-output-volume"
 
 if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json" ]]; then
     # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
-    # Vulkan 1.4 (`QSG_RENDER_LOOP=basic`: single shared Turnip VkDevice across all 9
-    # layer surfaces instead of 9 per-window QSGRenderThread+VkDevice instances, saving
-    # ~150 MiB RAM + 16 threads, and `QT_QPA_PLATFORMTHEME=` to avoid loading GTK3 +
-    # xdg-desktop-portal daemons inside a pure QML shell).
+    # Vulkan 1.4 (`QSG_RENDER_LOOP=threaded`: keeps the GUI/touch thread non-blocking even
+    # under heavy Zink/Firefox GPU load and avoids Wayland lock-surface teardown crashes;
+    # `QT_QPA_PLATFORMTHEME=` avoids loading GTK3 + 4 xdg-desktop-portal daemons inside QML).
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 ANDY_MCP_SOCK=/run/andy/mcp.sock
 LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
-QSG_RENDER_LOOP=basic
+QSG_RENDER_LOOP=threaded
 QT_QPA_PLATFORMTHEME=
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
@@ -2382,22 +2381,24 @@ PY
         "$ROOTFS/home/andy/.local/state/omamobile" 2>/dev/null || true
 fi
 
-# 7. Firefox AutoConfig mobile viewport fit (~584 CSS px via layout.css.devPixelsPerPx=1.85 -> 0 right-edge clipping).
+# 7. Firefox AutoConfig mobile viewport fit + Wayland OSK (`text-input-v3` / `ui.osk.enabled`).
 FF_PREF_DIR="$ROOTFS/usr/lib/firefox/defaults/pref"
 FF_CFG="$ROOTFS/usr/lib/firefox/andy.cfg"
-if [[ -d "$ROOTFS/usr/lib/firefox" ]] && ! grep -q "layout.css.devPixelsPerPx" "$FF_CFG" 2>/dev/null; then
+if [[ -d "$ROOTFS/usr/lib/firefox" ]] && ! grep -q "andy-ff-v3" "$FF_CFG" 2>/dev/null; then
     mkdir -p "$FF_PREF_DIR"
     cat > "$FF_PREF_DIR/autoconfig.js" <<'FF_AC'
 pref("general.config.filename", "andy.cfg");
 pref("general.config.obscure_value", 0);
 FF_AC
     cat > "$FF_CFG" <<'FF_CFG_EOF'
-// mobile layout fit (~584 CSS px on 1080px display)
+// andy-ff-v3: mobile layout fit (~584 CSS px on 1080px display) + Wayland touch & OSK
 defaultPref("layout.css.devPixelsPerPx", "1.85");
 defaultPref("browser.uidensity", 1);
 defaultPref("browser.tabs.inTitlebar", 0);
 defaultPref("apz.allow_zooming", true);
 defaultPref("dom.w3c_touch_events.enabled", 1);
+defaultPref("ui.touch.enabled", true);
+defaultPref("ui.osk.enabled", true);
 defaultPref("widget.wayland.vsync.enabled", true);
 FF_CFG_EOF
     chmod 0644 "$FF_PREF_DIR/autoconfig.js" "$FF_CFG"
@@ -2471,13 +2472,20 @@ PY
 fi
 
 UWSM_SHIM="$ROOTFS/usr/local/bin/uwsm-app"
-if [[ -f "$UWSM_SHIM" ]] && ! grep -q "ANDY_SHARE_QTRHI" "$UWSM_SHIM"; then
+if [[ -f "$UWSM_SHIM" ]] && ! grep -q "andy-uwsm-env-v2" "$UWSM_SHIM"; then
     TMP_UW="${UWSM_SHIM}.andy.tmp"
     {
         head -n 1 "$UWSM_SHIM"
         cat <<'UW_EOF'
-# Prevent child apps spawned from quickshell from inheriting shell-only GPU/QSG env vars
-unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF ANDY_SHARE_QTRHI ANDY_VK_SHARE_DEVICE QSG_RENDER_LOOP VN_DEBUG
+# andy-uwsm-env-v2: prevent child apps spawned from quickshell from inheriting shell-only env vars
+# and guarantee native Wayland IME (`GTK_IM_MODULE=wayland`, `MOZ_ENABLE_WAYLAND=1`) for OSK.
+unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF ANDY_SHARE_QTRHI ANDY_VK_SHARE_DEVICE QSG_RENDER_LOOP VN_DEBUG QT_QPA_PLATFORMTHEME QT_NO_XDG_DESKTOP_PORTAL GTK_USE_PORTAL
+export GTK_IM_MODULE=wayland
+export QT_IM_MODULE=wayland
+export INPUT_METHOD=none
+export XMODIFIERS=@im=none
+export MOZ_ENABLE_WAYLAND=1
+export GDK_BACKEND=wayland,x11
 if [ -c /dev/kgsl-3d0 ]; then
   export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.json"
   export MESA_LOADER_DRIVER_OVERRIDE="zink"
@@ -2489,6 +2497,8 @@ UW_EOF
     mv -f "$TMP_UW" "$UWSM_SHIM"
     chmod 0755 "$UWSM_SHIM"
 fi
+# Remove legacy ~/.local/bin/uwsm-app shadow so /usr/local/bin/uwsm-app (with Wayland IME env) always wins.
+rm -f "$ROOTFS/home/andy/.local/bin/uwsm-app" 2>/dev/null || true
 
 # 8. Seed user lockscreen toggles and optional per-device omacam lens table if provided.
 TOGGLES_DIR="$ROOTFS/home/andy/.local/state/omarchy/toggles"
