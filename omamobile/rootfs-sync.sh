@@ -754,7 +754,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v9" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v10" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -814,17 +814,19 @@ if p.name == "Launcher.qml":
             if (active) { swipeY = 0; fired = false }
           }'''
     t = t.replace(old_dock_swipe, new_dock_swipe, 1)
-    # In-app bottom pill swipe-up: instant trigger at -55 dp (~124 px) and 90 ms hold (no 120 Hz jitter reset)
-    t = t.replace('if (swipeY < -120) {', 'if (swipeY < -55) {')
-    t = t.replace('if (swipeY < -85) {', 'if (swipeY < -55) {')
+    # In-app bottom pill swipe-up: instant trigger at -36 dp (~81 px) and 60 ms hold (no 120 Hz jitter reset)
+    t = t.replace('if (swipeY < -120) {', 'if (swipeY < -36) {')
+    t = t.replace('if (swipeY < -85) {', 'if (swipeY < -36) {')
+    t = t.replace('if (swipeY < -55) {', 'if (swipeY < -36) {')
     t = t.replace(
         '} else if (swipeY < -24) {\n          hold.restart()',
         '} else if (swipeY < -24) {\n          if (!hold.running) hold.start()',
     )
-    t = t.replace('    Timer {\n      id: hold\n      interval: 350', '    Timer {\n      id: hold\n      interval: 90')
-    t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 90')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 350', '    Timer {\n      id: hold\n      interval: 60')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 60')
+    t = t.replace('    Timer {\n      id: hold\n      interval: 90', '    Timer {\n      id: hold\n      interval: 60')
 
-# 3b. Switcher.qml: in-process `Hyprland.dispatch` + snappy 100ms card snap & cacheBuffer
+# 3b. Switcher.qml: in-process `Hyprland.dispatch` + snappy 100ms card snap & 120ms reveal
 if p.name == "Switcher.qml":
     t = t.replace(
         'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \\"empty\\" })"])',
@@ -835,6 +837,7 @@ if p.name == "Switcher.qml":
         'Hyprland.dispatch("hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })")',
     )
     t = t.replace('highlightMoveDuration: 180', 'highlightMoveDuration: 100\n      cacheBuffer: Math.max(400, width * 2)')
+    t = t.replace('NumberAnimation { duration: 220; easing.type: Easing.OutCubic }', 'NumberAnimation { duration: 120; easing.type: Easing.OutCubic }')
 
 # 3c. Home.qml: disable 2s `/sys/class/backlight/*/bl_power` polling timer when Android owns OLED power
 if p.name == "Home.qml":
@@ -908,7 +911,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v9\n" + t)
+    p.write_text("// andy-ipc-inproc-v10\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
