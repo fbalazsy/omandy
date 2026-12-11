@@ -334,15 +334,18 @@ chmod 0755 "$ROOTFS/usr/local/bin/omarchy-audio-output-volume"
 
 if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json" ]]; then
     # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
-    # Vulkan 1.4 (`QSG_RENDER_LOOP=threaded`, 120 Hz zero-copy `zwp_linux_dmabuf_v1`)
-    # with `libandy_kgsl_egl.so` pre-forked QProcess Zygote and PipeWire `module.rt = false`.
+    # Vulkan 1.4 (`QSG_RENDER_LOOP=basic`: single shared Turnip VkDevice across all 9
+    # layer surfaces instead of 9 per-window QSGRenderThread+VkDevice instances, saving
+    # ~150 MiB RAM + 16 threads, and `QT_QPA_PLATFORMTHEME=` to avoid loading GTK3 +
+    # xdg-desktop-portal daemons inside a pure QML shell).
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 ANDY_MCP_SOCK=/run/andy/mcp.sock
 LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
-QSG_RENDER_LOOP=threaded
+QSG_RENDER_LOOP=basic
+QT_QPA_PLATFORMTHEME=
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 NO_AT_BRIDGE=1
@@ -367,6 +370,7 @@ VTEST_SOCKET_NAME=/run/user/${TARGET_UID}/venus.sock
 QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
 QV4_FORCE_INTERPRETER=1
+QT_QPA_PLATFORMTHEME=
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 NO_AT_BRIDGE=1
@@ -385,6 +389,7 @@ ANDY_MCP_SOCK=/run/andy/mcp.sock
 QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
 QV4_FORCE_INTERPRETER=1
+QT_QPA_PLATFORMTHEME=
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
 NO_AT_BRIDGE=1
@@ -1346,6 +1351,20 @@ exec "$@" >>"$log_dir/${tag}.log" 2>&1
 SC_EOF
     chmod 0755 "$SYSCAT"
 fi
+
+# 5a-0d4. Load rarely-used omamobile sheets on demand (`keepLoaded: false`) instead of
+#         pinning their QML trees and per-window Vulkan devices in RAM from boot.
+for _lazy_plug in omamobile.update omamobile.mobilenetwork omamobile.access omamobile.voice; do
+    if [[ "$_lazy_plug" == "omamobile.voice" && -x "$ROOTFS/usr/bin/voxtype" ]]; then
+        continue
+    fi
+    for _mdir in "$ROOTFS/home/andy/.config/omarchy/plugins/$_lazy_plug" "$ROOTFS/usr/share/omamobile/shell/plugins/$_lazy_plug"; do
+        _mf="$_mdir/manifest.json"
+        if [[ -f "$_mf" ]] && grep -q '"keepLoaded":[[:space:]]*true' "$_mf"; then
+            sed -i 's/"keepLoaded":[[:space:]]*true/"keepLoaded": false/' "$_mf"
+        fi
+    done
+done
 
 # 5a-0e. Bridge QuickSettings Location (GPS), NFC, and Hardware Fingerprint tiles to `AndyAgentCore`
 #        MCP tools (`phone.location.{get,set}`, `phone.nfc.{get,set}`, `phone.fingerprint.status`)
