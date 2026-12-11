@@ -1076,10 +1076,14 @@ done
 #        with an event-driven `dbus-monitor` script (~2 MiB RSS, zero polling), and disable background
 #        `localsearch-3` GNOME file indexer (~35 MiB RAM + continuous background CPU).
 OSK_WATCH="$ROOTFS/usr/bin/omamobile-osk-watch"
-if [[ -f "$OSK_WATCH" ]] && ! grep -q "andy-osk-watch-light-v1" "$OSK_WATCH"; then
+if [[ -f "$OSK_WATCH" ]] && ! grep -q "andy-osk-watch-light-v2" "$OSK_WATCH"; then
     cat > "$OSK_WATCH" <<'OSK_EOF'
 #!/bin/sh
-# andy-osk-watch-light-v1: event-driven sm.puri.OSK0 Visible monitor (~2 MiB RSS vs ~29 MiB Python+GI)
+# andy-osk-watch-light-v2: single-process event-driven sm.puri.OSK0 Visible monitor
+# (uses `andy dbus watch-prop` sharing the static binary page cache: 1 process vs 3, zero polling).
+if command -v andy >/dev/null 2>&1; then
+    exec andy dbus watch-prop --session sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible --prefix "visible " --default false
+fi
 emit() {
     if [ "$1" != "$LAST" ]; then
         LAST="$1"
