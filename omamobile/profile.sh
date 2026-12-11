@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# `omandy` profile (Omarchy on Android: `omamobile` on `andy`) user-session profile hook sourced by `/usr/local/bin/andy-session`
-# when `ANDY_PROFILE=omandy`. Keeps all Omarchy & omamobile-shell adaptations cleanly isolated
+# `omamobile` profile (`andy` + `omamobile`) user-session profile hook sourced by `/usr/local/bin/andy-session`
+# when `ANDY_PROFILE=omamobile`. Keeps all Omarchy & omamobile-shell adaptations cleanly isolated
 # from the DE/WM-agnostic `andy` core layer.
 
 if [[ -r /usr/share/omarchy/default/uwsm/env.d/10-omarchy ]]; then

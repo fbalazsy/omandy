@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Assembles a pre-provisioned `omandy` (Omarchy on Android) Arch Linux ARM (aarch64) rootfs
+# Assembles a pre-provisioned `omamobile` on `andy` Arch Linux ARM (aarch64) rootfs
 # tarball on an ARM64 Linux host for zero-ADB extraction into /data/andy/arch:
 #   - Base Arch Linux ARM + Mesa Turnip/Zink (`extra/mesa` + `extra/vulkan-freedreno` KGSL)
 #   - Patched Aquamarine 0.16 (`CDMABufHeapAllocator` for `/dev/dma_heap/system` on GKI 5.10)
 #   - Upstream Omarchy + `omamobile-omarchy` + `omamobile-shell` + `omamobile-owl-widgets` + `hyprland`
-#   - Pre-provisioned user `andy` (10500:10500) with Omarchy theme/ricing + `profiles/omandy`
-#   - Static `andy` (`andyd`, `brightnessctl`) + `andy-session` + `ANDY_PROFILE=omandy`
+#   - Pre-provisioned user `andy` (10500:10500) with Omarchy theme/ricing + `omamobile/` adapter
+#   - Static `andy` (`andyd`, `brightnessctl`) + `andy-session` + `ANDY_PROFILE=omamobile`
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ANDY_REPO_DIR="${ANDY_REPO_DIR:-$(cd "$REPO_ROOT/../andy" && pwd)}"
 OUT_DIR="${ANDY_ROOTFS_OUT:-${ANDY_CACHE_DIR:-/var/cache/andy}/rootfs}"
 WORK_DIR="$OUT_DIR/work"
@@ -404,7 +404,7 @@ gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
     "$ANDY_REPO_DIR/linuxd/pam/pam_andy.c" \
     -o "$WORK_DIR/pam_andy.so" \
     -lpam
-sudo mkdir -p "$ROOTFS/usr/lib/security" "$ROOTFS/etc/pam.d" "$ROOTFS/etc/andy/profiles/omandy"
+sudo mkdir -p "$ROOTFS/usr/lib/security" "$ROOTFS/etc/pam.d" "$ROOTFS/etc/andy/profiles/omamobile"
 sudo install -m 0755 "$WORK_DIR/pam_andy.so" "$ROOTFS/usr/lib/security/pam_andy.so"
 sudo tee "$ROOTFS/etc/pam.d/andy-auth" >/dev/null <<'EOF'
 #%PAM-1.0
@@ -414,22 +414,22 @@ EOF
 sudo chmod 0644 "$ROOTFS/etc/pam.d/andy-auth"
 
 sudo install -m 0755 "$ANDY_REPO_DIR/shell/andy-session.sh" "$ROOTFS/usr/local/bin/andy-session"
-sudo install -m 0755 "$REPO_ROOT/profiles/omandy/omandy-session.sh" "$ROOTFS/usr/local/bin/omandy-session"
-sudo install -m 0644 "$REPO_ROOT/profiles/omandy/device.lua" "$ROOTFS/etc/andy/profiles/omandy/device.lua"
-sudo install -m 0644 "$REPO_ROOT/profiles/omandy/bar-cutout.json" "$ROOTFS/etc/andy/profiles/omandy/bar-cutout.json"
-sudo install -m 0644 "$REPO_ROOT/profiles/omandy/shell.toml" "$ROOTFS/etc/andy/profiles/omandy/shell.toml"
-sudo install -m 0644 "$REPO_ROOT/profiles/omandy/lenses.example.toml" "$ROOTFS/etc/andy/profiles/omandy/lenses.example.toml"
-sudo install -m 0755 "$REPO_ROOT/profiles/omandy/profile.sh" "$ROOTFS/etc/andy/profiles/omandy/profile.sh"
-sudo install -m 0755 "$REPO_ROOT/profiles/omandy/screen-hook.sh" "$ROOTFS/etc/andy/profiles/omandy/screen-hook.sh"
-sudo install -m 0755 "$REPO_ROOT/profiles/omandy/rootfs-sync.sh" "$ROOTFS/etc/andy/profiles/omandy/rootfs-sync.sh"
-sudo bash "$ROOTFS/etc/andy/profiles/omandy/rootfs-sync.sh" "$ROOTFS" 10500 10500
+sudo install -m 0755 "$SCRIPT_DIR/omamobile-session.sh" "$ROOTFS/usr/local/bin/omamobile-session"
+sudo install -m 0644 "$SCRIPT_DIR/device.lua" "$ROOTFS/etc/andy/profiles/omamobile/device.lua"
+sudo install -m 0644 "$SCRIPT_DIR/bar-cutout.json" "$ROOTFS/etc/andy/profiles/omamobile/bar-cutout.json"
+sudo install -m 0644 "$SCRIPT_DIR/shell.toml" "$ROOTFS/etc/andy/profiles/omamobile/shell.toml"
+sudo install -m 0644 "$SCRIPT_DIR/lenses.example.toml" "$ROOTFS/etc/andy/profiles/omamobile/lenses.example.toml"
+sudo install -m 0755 "$SCRIPT_DIR/profile.sh" "$ROOTFS/etc/andy/profiles/omamobile/profile.sh"
+sudo install -m 0755 "$SCRIPT_DIR/screen-hook.sh" "$ROOTFS/etc/andy/profiles/omamobile/screen-hook.sh"
+sudo install -m 0755 "$SCRIPT_DIR/rootfs-sync.sh" "$ROOTFS/etc/andy/profiles/omamobile/rootfs-sync.sh"
+sudo bash "$ROOTFS/etc/andy/profiles/omamobile/rootfs-sync.sh" "$ROOTFS" 10500 10500
 
 sudo install -m 0644 "$ANDY_REPO_DIR/linuxd/config/makepkg-andy.conf" "$ROOTFS/etc/makepkg-andy.conf"
 sudo install -m 0644 "$ANDY_REPO_DIR/linuxd/config/pipewire-aaudio.conf" "$ROOTFS/etc/pipewire/pipewire.conf.d/10-andy-aaudio.conf"
 
 sudo tee "$ROOTFS/etc/andy/session.conf" >/dev/null <<'EOF'
 # Full-fledged andy Linux-on-Android substrate profile (andy + omamobile)
-ANDY_PROFILE=omandy
+ANDY_PROFILE=omamobile
 ANDY_SESSION=hyprland
 EOF
 

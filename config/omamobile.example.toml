@@ -1,4 +1,4 @@
-# Example declarative `omandy` (Omarchy on Android) configuration.
+# Example declarative `omamobile` on `andy` configuration.
 # Hardware keys never live here — cryptographic keys stay in Android's hardware KeyMint TEE.
 
 [device]
@@ -6,7 +6,7 @@ name = "refphone"
 support_tier = "tier-s"            # tier-s (avb_custom_key relock) | tier-a (unlocked only)
 
 [profile]
-andy_profile = "omandy"
+andy_profile = "omamobile"
 
 [theme]
 source = "omarchy"

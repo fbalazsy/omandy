@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# `omandy` profile (Omarchy on Android: `omamobile` on `andy`) idempotent rootfs adapter sync.
-# Invoked by `andy-linuxd` (`uid=0`) before container privilege drop when `ANDY_PROFILE=omandy`,
-# and during offline rootfs build (`build-omandy-rootfs.sh`).
+# `omamobile` profile (`andy` + `omamobile`) idempotent rootfs adapter sync.
+# Invoked by `andy-linuxd` (`uid=0`) before container privilege drop when `ANDY_PROFILE=omamobile`,
+# and during offline rootfs build (`build-omamobile-rootfs.sh`).
 #
 # Keeps 100% of Omarchy / omamobile-shell / Squeekboard / Firefox / Camera profile adaptations
-# inside `profiles/omandy/`, leaving `andy-linuxd` and `andy-session` completely DE/distro-agnostic.
+# inside `omamobile/` (proposed upstream as `derekross/omamobile` `device/andy/`),
+# leaving `andy-linuxd` and `andy-session` completely DE/distro-agnostic.
 set -euo pipefail
 
 RAW_ROOTFS="${1:?Usage: rootfs-sync.sh <rootfs_dir> [uid] [gid]}"
@@ -485,6 +486,55 @@ for swrel in \
     swp="$ROOTFS/$swrel"
     if [[ -f "$swp" ]] && grep -q "live: true" "$swp"; then
         sed -i 's/live: true/live: false/' "$swp"
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5a-0b. Make notification Toast close button (`×`) touch-friendly (`enabled: true`, `opacity: 1`,
+#        mobile 44dp hit target) so tapping `×` dismisses instead of falling through to card activation.
+toast_qml="$ROOTFS/usr/share/omarchy/shell/plugins/notifications/Toast.qml"
+if [[ -f "$toast_qml" ]] && grep -q "enabled: card.hovered" "$toast_qml"; then
+    python3 - "$toast_qml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+t = t.replace("enabled: card.hovered\n                opacity: card.hovered ? 1 : 0", "enabled: true\n                opacity: 1", 1)
+t = t.replace("anchors.margins: -Style.space(3)\n                  cursorShape: Qt.PointingHandCursor\n                  onClicked: card.dismissed()",
+              "anchors.margins: -Style.space(14)\n                  preventStealing: true\n                  cursorShape: Qt.PointingHandCursor\n                  onClicked: card.dismissed()", 1)
+p.write_text(t)
+PY
+    rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+fi
+
+# 5a-0c. Replace ~500 ms `omarchy-shell` / `qs ipc` subprocess spawns on swipe-up App Switcher,
+#        Home, and Launcher gestures with 0.05 ms in-process `Commons.IpcRegistry.call(...)`.
+for qrel in \
+    "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.launcher/Launcher.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.switcher/Switcher.qml" \
+    "usr/share/omamobile/shell/plugins/omamobile.home/Home.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.home/Home.qml"; do
+    qp="$ROOTFS/$qrel"
+    if [[ -f "$qp" ]] && grep -qE 'Quickshell\.execDetached\(\["(omarchy-shell|qs)"' "$qp"; then
+        python3 - "$qp" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+t = t.replace(
+    'Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])',
+    'Commons.IpcRegistry.call("shell", "summon", ["omamobile.switcher", "{}"])'
+)
+t = t.replace(
+    'Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call", "omamobile.home", "goHome", ""])',
+    'Commons.IpcRegistry.call("shell", "call", ["omamobile.home", "goHome", ""])'
+)
+t = t.replace(
+    'Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.launcher", "{\\"gesture\\":true}"])',
+    'Commons.IpcRegistry.call("shell", "summon", ["omamobile.launcher", "{\\"gesture\\":true}"])'
+)
+p.write_text(t)
+PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
 done

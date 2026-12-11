@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Verifies `profiles/omandy/` scripts, idempotent `rootfs-sync.sh`, auto-rotation unit tests,
+# Verifies `omamobile/` adapter scripts, idempotent `rootfs-sync.sh`, auto-rotation unit tests,
 # and clean decoupling from the sibling `andy` driver repository when present.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDY_DIR="${ANDY_REPO_DIR:-$REPO_ROOT/../andy}"
 
-# 1. Profile shell scripts pass syntax checks
-for sh in "$REPO_ROOT"/profiles/omandy/*.sh; do
+# 1. Adapter shell scripts pass syntax checks
+for sh in "$REPO_ROOT"/omamobile/*.sh; do
     bash -n "$sh"
 done
 
@@ -17,8 +17,8 @@ trap 'rm -rf "$TMP_HOME"' EXIT
 
 # 2. If sibling `andy` driver checkout is available, verify dry-run session handoff & zero leakage
 if [[ -x "$ANDY_DIR/shell/andy-session.sh" ]]; then
-    out_oma="$(HOME="$TMP_HOME" XDG_RUNTIME_DIR="$TMP_HOME/run" ANDY_RUNTIME_DIR="$TMP_HOME/andy" ANDY_REPO_DIR="$ANDY_DIR" bash "$REPO_ROOT/profiles/omandy/omandy-session.sh" --dry-run)"
-    grep -q "profile=omandy" <<<"$out_oma"
+    out_oma="$(HOME="$TMP_HOME" XDG_RUNTIME_DIR="$TMP_HOME/run" ANDY_RUNTIME_DIR="$TMP_HOME/andy" ANDY_REPO_DIR="$ANDY_DIR" bash "$REPO_ROOT/omamobile/omamobile-session.sh" --dry-run)"
+    grep -q "profile=omamobile" <<<"$out_oma"
 fi
 
 # 3. Verify idempotent `rootfs-sync.sh` twice against a synthetic rootfs
@@ -54,13 +54,13 @@ QtObject {
 }
 EOF
 
-bash "$REPO_ROOT/profiles/omandy/rootfs-sync.sh" "$SYN_ROOT"
-bash "$REPO_ROOT/profiles/omandy/rootfs-sync.sh" "$SYN_ROOT"
+bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
+bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
 
 grep -q "firefox" "$SYN_ROOT/usr/bin/omarchy-launch-webapp"
 [[ -f "$SYN_ROOT/usr/share/omamobile/hypr/device.lua" ]]
 
 # 4. Run orientation / auto-rotate unit tests
-python3 -m unittest discover -s "$REPO_ROOT/profiles/omandy" -p "test_*.py" -q
+python3 -m unittest discover -s "$REPO_ROOT/omamobile" -p "test_*.py" -q
 
-echo "PASS: omandy profile scripts, idempotent rootfs-sync, and unit tests succeeded"
+echo "PASS: omamobile adapter scripts, idempotent rootfs-sync, and unit tests succeeded"
