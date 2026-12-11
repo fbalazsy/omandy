@@ -553,7 +553,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v7" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v8" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -703,7 +703,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v7\n" + t)
+    p.write_text("// andy-ipc-inproc-v8\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
@@ -803,49 +803,6 @@ except Exception:
 GNSS_EOF
 chmod 0755 "$ROOTFS/usr/local/bin/omamobile-gnss"
 
-cat > "$ROOTFS/usr/local/bin/rfkill" <<'RFK_EOF'
-#!/usr/bin/env python3
-import json, os, socket, subprocess, sys
-
-def mcp_call(tool, args=None):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3.0)
-    s.connect("/run/andy/mcp.sock")
-    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
-    s.sendall((json.dumps(req) + "\n").encode())
-    buf = b""
-    while b"\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        buf += chunk
-    s.close()
-    resp = json.loads(buf.split(b"\n", 1)[0].decode())
-    return (resp.get("result") or {}).get("structuredContent") or {}
-
-args = sys.argv[1:]
-if len(args) >= 2 and args[0] in ("block", "unblock") and args[1] == "nfc":
-    try:
-        mcp_call("phone.nfc.set", {"enabled": args[0] == "unblock"})
-        sys.exit(0)
-    except Exception:
-        sys.exit(1)
-
-if any(a in ("-rn", "-n", "-o", "list") for a in args) or not args:
-    try:
-        st = mcp_call("phone.nfc.get")
-        if st.get("available"):
-            print("nfc " + ("unblocked" if st.get("enabled") else "blocked"))
-            sys.exit(0)
-    except Exception:
-        pass
-
-if os.path.exists("/usr/bin/rfkill"):
-    os.execv("/usr/bin/rfkill", ["/usr/bin/rfkill"] + args)
-sys.exit(0)
-RFK_EOF
-chmod 0755 "$ROOTFS/usr/local/bin/rfkill"
-
 cat > "$ROOTFS/usr/local/bin/omamobile-fp-enroll" <<'FP_EOF'
 #!/usr/bin/env python3
 import json, socket, sys
@@ -877,6 +834,38 @@ except Exception:
 sys.exit(1)
 FP_EOF
 chmod 0755 "$ROOTFS/usr/local/bin/omamobile-fp-enroll"
+
+cat > "$ROOTFS/usr/local/bin/powerprofilesctl" <<'PP_EOF'
+#!/usr/bin/env python3
+import json, socket, sys
+
+def mcp_call(tool, args=None):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3.0)
+    s.connect("/run/andy/mcp.sock")
+    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
+    s.sendall((json.dumps(req) + "\n").encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    resp = json.loads(buf.split(b"\n", 1)[0].decode())
+    return (resp.get("result") or {}).get("structuredContent") or {}
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else "get"
+try:
+    if cmd == "set" and len(sys.argv) > 2:
+        mcp_call("phone.powersave.set", {"enabled": sys.argv[2] == "power-saver"})
+    else:
+        st = mcp_call("phone.powersave.get")
+        print("power-saver" if st.get("enabled") else "balanced")
+except Exception:
+    sys.exit(1)
+PP_EOF
+chmod 0755 "$ROOTFS/usr/local/bin/powerprofilesctl"
 
 # 5a-1b. Flush one extra QSG swap after PanelWindow orientation resize (`virpipe` EGL reallocates
 #        the wl_egl_window backbuffer on the next swap; static bars/docks would otherwise stay at
@@ -1102,15 +1091,38 @@ chmod 0755 "$ROOTFS/usr/local/bin/omamobile-mobile-network"
 
 cat > "$ROOTFS/usr/local/bin/rfkill" <<'RFK_EOF'
 #!/usr/bin/env bash
-# Generic `rfkill` adapter for `omamobile.quicksettings` Airplane mode tile backed by `andy`.
+# Generic `rfkill` adapter for `omamobile.quicksettings` Airplane mode + NFC tiles backed by `andy`.
 set -euo pipefail
+_nfc_mcp() {
+    python3 - "$1" "${2:-}" <<'PY' 2>/dev/null || true
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.5)
+s.connect("/run/andy/mcp.sock")
+tool = sys.argv[1]
+args = {"enabled": sys.argv[2] == "true"} if sys.argv[2] else {}
+req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
+s.sendall((json.dumps(req) + "\n").encode())
+buf = b""
+while b"\n" not in buf:
+    c = s.recv(4096)
+    if not c: break
+    buf += c
+s.close()
+st = (json.loads(buf.split(b"\n", 1)[0].decode()).get("result") or {}).get("structuredContent") or {}
+if tool == "phone.nfc.get" and st.get("available"):
+    print("nfc " + ("unblocked" if st.get("enabled") else "blocked"))
+PY
+}
 case "${1:-}" in
     block)
         [[ "${2:-}" == "wlan" ]] && exec andy airplane on >/dev/null
+        [[ "${2:-}" == "nfc" ]] && { _nfc_mcp phone.nfc.set false; exit 0; }
         exit 0
         ;;
     unblock)
         [[ "${2:-}" == "wlan" ]] && exec andy airplane off >/dev/null
+        [[ "${2:-}" == "nfc" ]] && { _nfc_mcp phone.nfc.set true; exit 0; }
         exit 0
         ;;
     *)
@@ -1120,6 +1132,7 @@ case "${1:-}" in
             state="blocked"
         fi
         printf 'wlan %s\nbluetooth %s\nwwan %s\n' "$state" "$state" "$state"
+        _nfc_mcp phone.nfc.get
         ;;
 esac
 RFK_EOF
