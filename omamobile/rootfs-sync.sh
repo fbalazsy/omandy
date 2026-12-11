@@ -595,6 +595,83 @@ PY
     chmod 0644 "$LOCK_GLANCE"
 fi
 
+# 4c. Tapping a notification card on the Lockscreen (`LockGlance.qml`) slides straight to the
+#     PIN keypad (`glance.reveal()`) and launches the notification's app/deep-link immediately
+#     after successful unlock (`Service.qml:finishUnlock()`). Clears cleanly if unlock is cancelled.
+LOCK_DIR="$ROOTFS/usr/share/omarchy/shell/plugins/lock"
+if [[ -f "$LOCK_DIR/LockGlance.js" && -f "$LOCK_DIR/LockGlance.qml" && -f "$LOCK_DIR/LockView.qml" && -f "$LOCK_DIR/Service.qml" ]] \
+   && ! grep -q "andy-lock-notif-open-v1" "$LOCK_DIR/Service.qml"; then
+    python3 - "$LOCK_DIR" <<'PY' 2>/dev/null || true
+import pathlib, sys
+d = pathlib.Path(sys.argv[1])
+
+# 1) LockGlance.js: preserve execArgv and rawApp on each card
+p_js = d / "LockGlance.js"
+t_js = p_js.read_text()
+old_js = '      file: NotificationLogic.popupFileName(e)\n    })'
+new_js = '      file: NotificationLogic.popupFileName(e),\n      execArgv: Array.isArray(e.execArgv) && e.execArgv.length > 0 ? e.execArgv : null,\n      rawApp: String(e.app || "")\n    })'
+if old_js in t_js and "execArgv:" not in t_js:
+    p_js.write_text(t_js.replace(old_js, new_js, 1))
+
+# 2) LockView.qml: expose pendingNotifRequested(var argv) signal
+p_lv = d / "LockView.qml"
+t_lv = p_lv.read_text()
+if "signal pendingNotifRequested" not in t_lv:
+    anchor_lv = "  signal wakeRequested()"
+    if anchor_lv in t_lv:
+        p_lv.write_text(t_lv.replace(anchor_lv, anchor_lv + "\n  signal pendingNotifRequested(var argv)", 1))
+
+# 3) LockGlance.qml: tap on card queues argv and slides to PIN keypad; reset() clears it
+p_lg = d / "LockGlance.qml"
+t_lg = p_lg.read_text()
+if "function openCardAfterUnlock" not in t_lg:
+    t_lg = t_lg.replace(
+        "    expanded = ({})\n",
+        "    expanded = ({})\n    if (lock && typeof lock.pendingNotifRequested === \"function\") lock.pendingNotifRequested(null)\n",
+        1,
+    )
+    fn_add = """  function openCardAfterUnlock(data) {
+    var argv = null
+    if (data && Array.isArray(data.execArgv) && data.execArgv.length > 0) {
+      argv = data.execArgv
+    } else if (data && (data.rawApp || data.app)) {
+      argv = ["omarchy-hyprland-focus-app", String(data.rawApp || data.app)]
+    }
+    if (lock && typeof lock.pendingNotifRequested === "function") lock.pendingNotifRequested(argv)
+    reveal()
+  }
+
+  function toggleCard(file) {"""
+    t_lg = t_lg.replace("  function toggleCard(file) {", fn_add, 1)
+    t_lg = t_lg.replace("onCardClicked: glance.toggleCard(modelData.file)", "onCardClicked: glance.openCardAfterUnlock(modelData)")
+    t_lg = t_lg.replace("if (card) glance.toggleCard(card.modelData.file)", "if (card) glance.openCardAfterUnlock(card.modelData)")
+    p_lg.write_text(t_lg)
+
+# 4) Service.qml: store pendingNotifArgv and launch it right after sessionLock.locked = false
+p_sv = d / "Service.qml"
+t_sv = p_sv.read_text()
+if "andy-lock-notif-open-v1" not in t_sv:
+    t_sv = t_sv.replace(
+        "  property int backgroundVersion: 0",
+        "  // andy-lock-notif-open-v1\n  property int backgroundVersion: 0\n  property var pendingNotifArgv: null",
+        1,
+    )
+    t_sv = t_sv.replace(
+        "    sessionLock.locked = false\n    logEvent(\"unlocked\")",
+        "    sessionLock.locked = false\n    logEvent(\"unlocked\")\n    var _openArgv = root.pendingNotifArgv\n    root.pendingNotifArgv = null\n    if (Array.isArray(_openArgv) && _openArgv.length > 0) Quickshell.execDetached(_openArgv)",
+        1,
+    )
+    t_sv = t_sv.replace(
+        "        keypad: root.keypad",
+        "        keypad: root.keypad\n        onPendingNotifRequested: function(argv) { root.pendingNotifArgv = argv }",
+        1,
+    )
+    p_sv.write_text(t_sv)
+PY
+    rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    chmod 0644 "$LOCK_DIR/LockGlance.js" "$LOCK_DIR/LockGlance.qml" "$LOCK_DIR/LockView.qml" "$LOCK_DIR/Service.qml"
+fi
+
 # 4b. Ensure container `systemd-cat` shim mirrors logs to ~/Phone/Download/ when `.andy-debug-log` is present.
 cat > "$ROOTFS/usr/local/bin/systemd-cat" <<'SYSCAT_EOF'
 #!/usr/bin/env bash
