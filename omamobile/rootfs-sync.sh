@@ -747,19 +747,22 @@ launch_id() {
     exec gtk-launch "$id"
 }
 
-# 1. Direct native telephony / core omamobile apps
+# 1. Direct native telephony / core omamobile apps (exact upstream .desktop IDs)
 case "$app_clean_lc" in
     phone|omaphone|org.omamobile.phone|calls|call)
-        launch_id "omaphone"
+        launch_id "org.omamobile.Phone"
         ;;
-    messages|omamessages|org.omamobile.messages|sms)
-        launch_id "omamessages"
+    messages|omamessages|org.omamobile.messages|sms|omatel|omatel-agent)
+        launch_id "org.omamobile.Messages"
+        ;;
+    contacts|org.omamobile.contacts)
+        launch_id "org.omamobile.Contacts"
         ;;
     camera|omacam|org.omamobile.camera)
         launch_id "omacam"
         ;;
-    settings|omamobile-settings)
-        launch_id "omamobile-settings"
+    settings|omamobile-settings|org.omamobile.settings)
+        launch_id "org.omamobile.Settings"
         ;;
 esac
 
@@ -808,7 +811,7 @@ chmod 0755 "$ROOTFS/usr/local/bin/omamobile-open-notification"
 # so Android Telecom/SMS backend notifications also route natively to omamobile apps.
 MIMEAPPS="$ROOTFS/home/andy/.config/mimeapps.list"
 mkdir -p "$(dirname "$MIMEAPPS")"
-if [[ ! -f "$MIMEAPPS" ]] || ! grep -q "x-scheme-handler/tel=omaphone.desktop" "$MIMEAPPS" 2>/dev/null; then
+if [[ ! -f "$MIMEAPPS" ]] || ! grep -q "x-scheme-handler/tel=org.omamobile.Phone.desktop" "$MIMEAPPS" 2>/dev/null; then
     python3 - "$MIMEAPPS" <<'PY' 2>/dev/null || true
 import configparser, pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -818,8 +821,8 @@ if p.exists():
     cp.read(p)
 if not cp.has_section("Default Applications"):
     cp.add_section("Default Applications")
-cp.set("Default Applications", "x-scheme-handler/tel", "omaphone.desktop")
-cp.set("Default Applications", "x-scheme-handler/sms", "omamessages.desktop")
+cp.set("Default Applications", "x-scheme-handler/tel", "org.omamobile.Phone.desktop")
+cp.set("Default Applications", "x-scheme-handler/sms", "org.omamobile.Messages.desktop")
 with p.open("w") as f:
     cp.write(f, space_around_delimiters=False)
 PY
@@ -856,7 +859,7 @@ fi
 
 LOCK_DIR="$ROOTFS/usr/share/omarchy/shell/plugins/lock"
 if [[ -f "$LOCK_DIR/LockGlance.js" && -f "$LOCK_DIR/LockGlance.qml" && -f "$LOCK_DIR/LockView.qml" && -f "$LOCK_DIR/Service.qml" ]] \
-   && ! grep -q "andy-lock-notif-open-v2" "$LOCK_DIR/Service.qml"; then
+   && ! grep -q "andy-lock-notif-open-v3" "$LOCK_DIR/Service.qml"; then
     python3 - "$LOCK_DIR" <<'PY' 2>/dev/null || true
 import pathlib, sys
 d = pathlib.Path(sys.argv[1])
@@ -936,13 +939,15 @@ p_lg.write_text(t_lg)
 # 4) Service.qml: store pendingNotifArgv and route natively right after sessionLock.locked = false
 p_sv = d / "Service.qml"
 t_sv = p_sv.read_text()
-if "andy-lock-notif-open-v2" not in t_sv:
-    if "andy-lock-notif-open-v1" in t_sv:
-        t_sv = t_sv.replace("// andy-lock-notif-open-v1", "// andy-lock-notif-open-v2", 1)
+if "andy-lock-notif-open-v3" not in t_sv:
+    if "andy-lock-notif-open-v2" in t_sv:
+        t_sv = t_sv.replace("// andy-lock-notif-open-v2", "// andy-lock-notif-open-v3", 1)
+    elif "andy-lock-notif-open-v1" in t_sv:
+        t_sv = t_sv.replace("// andy-lock-notif-open-v1", "// andy-lock-notif-open-v3", 1)
     else:
         t_sv = t_sv.replace(
             "  property int backgroundVersion: 0",
-            "  // andy-lock-notif-open-v2\n  property int backgroundVersion: 0\n  property var pendingNotifArgv: null",
+            "  // andy-lock-notif-open-v3\n  property int backgroundVersion: 0\n  property var pendingNotifArgv: null",
             1,
         )
         t_sv = t_sv.replace(
@@ -950,7 +955,29 @@ if "andy-lock-notif-open-v2" not in t_sv:
             "        keypad: root.keypad\n        onPendingNotifRequested: function(argv) { root.pendingNotifArgv = argv }",
             1,
         )
-    dispatch_v2 = (
+    dispatch_v3 = (
+        '    sessionLock.locked = false\n'
+        '    logEvent("unlocked")\n'
+        '    var _req = root.pendingNotifArgv\n'
+        '    root.pendingNotifArgv = null\n'
+        '    if (_req) {\n'
+        '      var _done = false\n'
+        '      var _k = typeof _req === "object" && !Array.isArray(_req) ? String(_req.key || "") : ""\n'
+        '      if (_k) {\n'
+        '        var _ar = Commons.IpcRegistry.call("notifications", "activateKey", [_k])\n'
+        '        _done = !!(_ar && _ar.ran && String(_ar.output || "").trim() === "ok")\n'
+        '      }\n'
+        '      var _app = typeof _req === "object" && !Array.isArray(_req) ? String(_req.app || "") : ""\n'
+        '      var _sum = typeof _req === "object" && !Array.isArray(_req) ? String(_req.summary || "") : ""\n'
+        '      var _argv = Array.isArray(_req) ? _req : (_req.argv && Array.isArray(_req.argv) ? _req.argv : null)\n'
+        '      var _isTel = /^(messages|omamessages|sms|phone|omaphone|calls?|omatel)/i.test(_app)\n'
+        '      if (!_done || _isTel) {\n'
+        '        if (_argv && _argv.length > 0 && !_isTel) Quickshell.execDetached(_argv)\n'
+        '        else if (_app) Quickshell.execDetached(["sh", "-c", "sleep 0.15; exec /usr/local/bin/omamobile-open-notification \\"$1\\" \\"$2\\"", "_", _app, _sum])\n'
+        '      }\n'
+        '    }'
+    )
+    old_dispatch_v2 = (
         '    sessionLock.locked = false\n'
         '    logEvent("unlocked")\n'
         '    var _req = root.pendingNotifArgv\n'
@@ -977,10 +1004,12 @@ if "andy-lock-notif-open-v2" not in t_sv:
         '    if (Array.isArray(_openArgv) && _openArgv.length > 0) Quickshell.execDetached(_openArgv)'
     )
     old_dispatch_orig = '    sessionLock.locked = false\n    logEvent("unlocked")'
-    if old_dispatch_v1 in t_sv:
-        t_sv = t_sv.replace(old_dispatch_v1, dispatch_v2, 1)
+    if old_dispatch_v2 in t_sv:
+        t_sv = t_sv.replace(old_dispatch_v2, dispatch_v3, 1)
+    elif old_dispatch_v1 in t_sv:
+        t_sv = t_sv.replace(old_dispatch_v1, dispatch_v3, 1)
     elif old_dispatch_orig in t_sv:
-        t_sv = t_sv.replace(old_dispatch_orig, dispatch_v2, 1)
+        t_sv = t_sv.replace(old_dispatch_orig, dispatch_v3, 1)
     p_sv.write_text(t_sv)
 PY
     rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
@@ -1146,7 +1175,7 @@ for qrel in \
     "usr/share/omamobile/shell/plugins/omamobile.call/Call.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.call/Call.qml"; do
     qp="$ROOTFS/$qrel"
-    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v13" "$qp"; then
+    if [[ -f "$qp" ]] && ! grep -q "andy-ipc-inproc-v14" "$qp"; then
         python3 - "$qp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -1228,12 +1257,17 @@ if p.name == "Launcher.qml":
     t = t.replace('    Timer {\n      id: hold\n      interval: 180', '    Timer {\n      id: hold\n      interval: 30')
     t = t.replace('    Timer {\n      id: hold\n      interval: 90', '    Timer {\n      id: hold\n      interval: 30')
     t = t.replace('    Timer {\n      id: hold\n      interval: 60', '    Timer {\n      id: hold\n      interval: 30')
-    # Post-call swipe-up reliability: bind appOnScreen to hyprRevision + activeToplevel,
+    # Post-call swipe-up reliability: bind appOnScreen strictly to focusedWorkspace + hyprRevision
+    # (never Hyprland.activeToplevel, which stays non-null on an empty home workspace and hides the dock),
     # refresh immediately when overlay layers (e.g. omamobile-call) close, and keep
     # omamobile-home-strip on WlrLayer.Top when OSK is closed so no app surface can cover it.
     t = t.replace(
-        'readonly property bool appOnScreen: !!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0',
         'readonly property bool appOnScreen: {\n    var _rev = hyprRevision\n    return (!!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0) || !!Hyprland.activeToplevel\n  }',
+        'readonly property bool appOnScreen: {\n    var _rev = hyprRevision\n    return !!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0\n  }',
+    )
+    t = t.replace(
+        'readonly property bool appOnScreen: !!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0',
+        'readonly property bool appOnScreen: {\n    var _rev = hyprRevision\n    return !!Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels.values.length > 0\n  }',
     )
     t = t.replace(
         '      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode":\n        hyprRefresh.restart()',
@@ -1357,7 +1391,7 @@ if p.name == "TogglesWidget.qml":
     )
 
 if t != orig:
-    p.write_text("// andy-ipc-inproc-v13\n" + t)
+    p.write_text("// andy-ipc-inproc-v14\n" + t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
