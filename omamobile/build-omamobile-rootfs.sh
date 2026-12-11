@@ -417,8 +417,10 @@ sudo install -m 0755 "$ANDY_REPO_DIR/shell/andy-session.sh" "$ROOTFS/usr/local/b
 sudo install -m 0755 "$SCRIPT_DIR/omamobile-session.sh" "$ROOTFS/usr/local/bin/omamobile-session"
 sudo install -m 0644 "$SCRIPT_DIR/device.lua" "$ROOTFS/etc/andy/profiles/omamobile/device.lua"
 sudo install -m 0644 "$SCRIPT_DIR/lenses.example.toml" "$ROOTFS/etc/andy/profiles/omamobile/lenses.example.toml"
-for opt_cfg in display.lua bar-cutout.json shell.toml lenses.toml; do
-    if [[ -f "$SCRIPT_DIR/$opt_cfg" ]]; then
+for opt_cfg in display.conf display.lua bar-cutout.json shell.toml lenses.toml; do
+    if [[ -n "${ANDY_DEVICE:-}" && -f "$REPO_ROOT/devices/${ANDY_DEVICE}/$opt_cfg" ]]; then
+        sudo install -m 0644 "$REPO_ROOT/devices/${ANDY_DEVICE}/$opt_cfg" "$ROOTFS/etc/andy/profiles/omamobile/$opt_cfg"
+    elif [[ -f "$SCRIPT_DIR/$opt_cfg" ]]; then
         sudo install -m 0644 "$SCRIPT_DIR/$opt_cfg" "$ROOTFS/etc/andy/profiles/omamobile/$opt_cfg"
     fi
 done

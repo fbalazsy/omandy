@@ -59,6 +59,14 @@ bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
 
 grep -q "firefox" "$SYN_ROOT/usr/bin/omarchy-launch-webapp"
 [[ -f "$SYN_ROOT/usr/share/omamobile/hypr/device.lua" ]]
+[[ ! -f "$SYN_ROOT/usr/share/omamobile/shell/bar-cutout.json" ]]
+
+# 3b. Verify optional per-device preset (`ANDY_DEVICE=pong`) applies cleanly
+ANDY_DEVICE=pong bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
+[[ -f "$SYN_ROOT/etc/andy/display.lua" ]]
+[[ -f "$SYN_ROOT/usr/share/omamobile/shell/bar-cutout.json" ]]
+[[ -f "$SYN_ROOT/home/andy/.config/omarchy/shell.toml" ]]
+[[ -f "$SYN_ROOT/home/andy/.config/omacam/lenses.toml" ]]
 
 # 4. Run orientation / auto-rotate unit tests
 python3 -m unittest discover -s "$REPO_ROOT/omamobile" -p "test_*.py" -q

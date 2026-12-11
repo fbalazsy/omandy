@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Nothing Phone (2) (pong) top-bar geometry for Omarchy / omamobile-shell
+# Physical panel: 1080x2412 @ 2.25x (480x1072 logical px)
+# Front punch-hole camera center: y = 62.3 px -> 56 logical px * 2.25 = 126 px (center 63.0 px)
+
+[bar]
+scale-with-font = false
+size-horizontal = 56

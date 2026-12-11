@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+# Nothing Phone (2) (pong) lens table for `omacam` over `libcamera` `PipelineHandlerAndy`.
+
+device = "pong"
+max_zoom = 10.0
+
+[[lens]]
+role = "main"
+name = "Main"
+id = "/andy/camera/0"
+zoom = 1.0
+f_number = 1.88
+focal_length_35mm = 24
+focal_length_mm = 5.59
+base_iso = 50
+preview = [1920, 1440]
+still = [4096, 3072]
+autofocus = true
+
+[[lens]]
+role = "ultrawide"
+name = "Ultrawide"
+id = "/andy/camera/2"
+zoom = 0.56
+f_number = 2.2
+focal_length_35mm = 14
+focal_length_mm = 2.15
+base_iso = 50
+preview = [1920, 1440]
+still = [4080, 3072]
+autofocus = true
+
+[[lens]]
+role = "front"
+name = "Front"
+id = "/andy/camera/1"
+zoom = 1.0
+f_number = 2.45
+focal_length_35mm = 24
+focal_length_mm = 3.77
+base_iso = 50
+preview = [1920, 1440]
+still = [3280, 2464]
+autofocus = false
+mirror = true

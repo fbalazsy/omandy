@@ -14,6 +14,16 @@ ROOTFS="${RAW_ROOTFS%/}"
 TARGET_UID="${2:-10500}"
 TARGET_GID="${3:-10500}"
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEVICE_DIR=""
+if [[ -n "${ANDY_DEVICE:-}" && -d "$PROFILE_DIR/../devices/${ANDY_DEVICE}" ]]; then
+    DEVICE_DIR="$PROFILE_DIR/../devices/${ANDY_DEVICE}"
+elif [[ -d "$PROFILE_DIR" ]]; then
+    DEVICE_DIR="$PROFILE_DIR"
+fi
+if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/display.conf" ]]; then
+    # shellcheck disable=SC1091
+    source "$DEVICE_DIR/display.conf"
+fi
 
 mkdir -p \
     "$ROOTFS/etc/andy" \
@@ -108,7 +118,6 @@ if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json"
     # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
     # Vulkan 1.4 (`QSG_RENDER_LOOP=threaded`, 120 Hz zero-copy `zwp_linux_dmabuf_v1`)
     # with `libandy_kgsl_egl.so` pre-forked QProcess Zygote and PipeWire `module.rt = false`.
-    rm -f "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omandy.conf"
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 ANDY_MCP_SOCK=/run/andy/mcp.sock
@@ -165,17 +174,17 @@ if [[ -f "$PROFILE_DIR/device.lua" ]]; then
     cp -f "$PROFILE_DIR/device.lua" "$ROOTFS/usr/share/omamobile/hypr/device.lua"
     chmod 0644 "$ROOTFS/usr/share/omamobile/hypr/device.lua"
 fi
-if [[ -f "$PROFILE_DIR/display.lua" ]]; then
-    cp -f "$PROFILE_DIR/display.lua" "$ROOTFS/etc/andy/display.lua"
+if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/display.lua" ]]; then
+    cp -f "$DEVICE_DIR/display.lua" "$ROOTFS/etc/andy/display.lua"
     chmod 0644 "$ROOTFS/etc/andy/display.lua"
 fi
-if [[ -f "$PROFILE_DIR/bar-cutout.json" ]]; then
-    cp -f "$PROFILE_DIR/bar-cutout.json" "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
+if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/bar-cutout.json" ]]; then
+    cp -f "$DEVICE_DIR/bar-cutout.json" "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
     chmod 0644 "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
 fi
-if [[ -f "$PROFILE_DIR/shell.toml" && -d "$ROOTFS/home/andy" ]]; then
+if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/shell.toml" && -d "$ROOTFS/home/andy" ]]; then
     mkdir -p "$ROOTFS/home/andy/.config/omarchy"
-    cp -f "$PROFILE_DIR/shell.toml" "$ROOTFS/home/andy/.config/omarchy/shell.toml"
+    cp -f "$DEVICE_DIR/shell.toml" "$ROOTFS/home/andy/.config/omarchy/shell.toml"
     chmod 0644 "$ROOTFS/home/andy/.config/omarchy/shell.toml"
     chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.config" "$ROOTFS/home/andy/.config/omarchy" "$ROOTFS/home/andy/.config/omarchy/shell.toml" 2>/dev/null || true
 fi
@@ -868,7 +877,7 @@ case "$cmd" in
         exec andy modem roaming "${2:-on}" >/dev/null
         ;;
     modem)
-        # On Andy Fusion OS the cellular modem runs on stock Android RIL; toggling maps to airplane mode inverse.
+        # On andy, the cellular modem runs on stock Android RIL; toggling maps to airplane mode inverse.
         if [[ "${2:-on}" == "off" ]]; then
             exec andy airplane on >/dev/null
         else
@@ -1190,10 +1199,10 @@ if [[ -d "$ROOTFS/home/andy" ]]; then
     done
     chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.local" "$ROOTFS/home/andy/.local/state" "$ROOTFS/home/andy/.local/state/omarchy" "$TOGGLES_DIR" 2>/dev/null || true
 
-    if [[ -f "$PROFILE_DIR/lenses.toml" ]]; then
+    if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/lenses.toml" ]]; then
         OMACAM_CFG_DIR="$ROOTFS/home/andy/.config/omacam"
         mkdir -p "$OMACAM_CFG_DIR"
-        cp -f "$PROFILE_DIR/lenses.toml" "$OMACAM_CFG_DIR/lenses.toml"
+        cp -f "$DEVICE_DIR/lenses.toml" "$OMACAM_CFG_DIR/lenses.toml"
         chmod 0644 "$OMACAM_CFG_DIR/lenses.toml"
         chown "$TARGET_UID:$TARGET_GID" "$ROOTFS/home/andy/.config" "$OMACAM_CFG_DIR" "$OMACAM_CFG_DIR/lenses.toml" 2>/dev/null || true
     fi

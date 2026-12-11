@@ -55,7 +55,8 @@ A few features depend on your phone's hardware or factory kernel:
 `omandy` is intentionally thin — it is the **agentic bring-up entrypoint** connecting two upstream projects:
 
 - **`BRINGUP.md`** — step-by-step agentic bring-up runbook for any Android phone
-- **`omamobile/`** — thin `ANDY_PROFILE=omamobile` adapter & rootfs builder (submitted upstream as **[derekross/omamobile#1352](https://github.com/derekross/omamobile/pull/1352)** `device/andy/`)
+- **`omamobile/`** — device-agnostic `ANDY_PROFILE=omamobile` adapter & rootfs builder (submitted upstream as **[derekross/omamobile#1352](https://github.com/derekross/omamobile/pull/1352)** `device/andy/`)
+- **`devices/`** — verified per-device geometry & camera presets (e.g. `devices/pong/` for Nothing Phone (2), selected with `ANDY_DEVICE=pong`)
 - **`config/omamobile.example.toml`** — example declarative config
 - **`docs/omamobile-integration.md`** — how `omamobile` connects to `andy`
 
