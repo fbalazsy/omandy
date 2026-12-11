@@ -1,11 +1,5 @@
 # Build outputs
 target/
-/surface-host/build/
-/agent-core/build/
-.gradle/
-*.class
-*.dex
-*.apk
 *.img
 *.o
 *.so
