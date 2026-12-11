@@ -63,20 +63,189 @@ context.properties = {
 PW_EOF
 chmod 0644 "$ROOTFS/etc/pipewire/client.conf.d/10-andy-no-rt.conf"
 
-# Bridge hardware volume keys to Android AudioManager via AndyAgentCore MCP and display Omarchy OSD.
+# Bridge hardware volume keys, QuickSettings sliders, ringer mode & vibration
+# to Android AudioManager via AndyBridge MCP and display Omarchy OSD.
 cat > "$ROOTFS/usr/local/bin/omarchy-audio-output-volume" <<'VOL_EOF'
 #!/usr/bin/env bash
 action="${1:-get}"
+arg2="${2:-}"
+arg3="${3:-}"
 sock="${ANDY_MCP_SOCK:-/run/andy/mcp.sock}"
+
+sync_feedbackd() {
+    local mode="$1"
+    command -v gsettings >/dev/null 2>&1 || return 0
+    case "$mode" in
+        silent)  gsettings set org.sigxcpu.feedbackd profile silent 2>/dev/null || true ;;
+        vibrate) gsettings set org.sigxcpu.feedbackd profile quiet 2>/dev/null || true ;;
+        normal)  gsettings set org.sigxcpu.feedbackd profile full 2>/dev/null || true ;;
+    esac
+}
+
 if [[ -S "$sock" ]]; then
-    out=$(python3 - "$sock" "$action" <<'PY' 2>/dev/null
+    case "$action" in
+        state|get-json)
+            exec python3 - "$sock" <<'PY' 2>/dev/null
 import json, socket, sys
-sock_path, action = sys.argv[1], sys.argv[2]
+def call(sock_path, name, args):
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    s.connect(sock_path)
+    s.sendall(req.encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    resp = json.loads(buf.decode().splitlines()[0])
+    return resp.get("result", {}).get("structuredContent", {}) or {}
+data = call(sys.argv[1], "phone.volume.adjust", {"action": "get", "stream": "media"})
+print(json.dumps({
+    "mediaPercent": int(data.get("mediaPercent", data.get("percent", 0))),
+    "ringPercent": int(data.get("ringPercent", 0)),
+    "callPercent": int(data.get("callPercent", 50)),
+    "ringerMode": str(data.get("ringerMode", "normal")),
+    "vibrateOnRing": bool(data.get("vibrateOnRing", True)),
+    "haptics": bool(data.get("haptics", True)),
+    "inCall": bool(data.get("inCall", False)),
+    "ringing": bool(data.get("ringing", False)),
+    "muted": bool(data.get("muted", False)),
+}))
+PY
+            ;;
+        set)
+            pct="${arg2:-0}"
+            stream="${arg3:-media}"
+            exec python3 - "$sock" "$pct" "$stream" <<'PY' 2>/dev/null
+import json, socket, sys
+sock_path, pct, stream = sys.argv[1], int(float(sys.argv[2])), sys.argv[3]
+req = json.dumps({
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "phone.volume.adjust", "arguments": {"action": "set", "stream": stream, "percent": pct}},
+}) + "\n"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sock_path)
+s.sendall(req.encode())
+buf = b""
+while b"\n" not in buf:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    buf += chunk
+s.close()
+resp = json.loads(buf.decode().splitlines()[0])
+print(json.dumps(resp.get("result", {}).get("structuredContent", {}) or {}))
+PY
+            ;;
+        ringer)
+            mode="${arg2:-get}"
+            out=$(python3 - "$sock" "$mode" <<'PY' 2>/dev/null
+import json, socket, sys
+sock_path, mode = sys.argv[1], sys.argv[2]
+tool = "phone.ringer.get" if mode == "get" else "phone.ringer.set"
+args = {} if mode == "get" else {"mode": mode}
+req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\n"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sock_path)
+s.sendall(req.encode())
+buf = b""
+while b"\n" not in buf:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    buf += chunk
+s.close()
+resp = json.loads(buf.decode().splitlines()[0])
+data = resp.get("result", {}).get("structuredContent", {}) or {}
+print(json.dumps(data))
+PY
+            )
+            rmode=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("ringerMode","normal"))' "$out" 2>/dev/null || echo "normal")
+            sync_feedbackd "$rmode"
+            printf '%s\n' "$out"
+            exit 0
+            ;;
+        vibrate)
+            val="true"
+            [[ "$arg2" == "off" || "$arg2" == "0" || "$arg2" == "false" ]] && val="false"
+            exec python3 - "$sock" "$val" <<'PY' 2>/dev/null
+import json, socket, sys
+sock_path, want = sys.argv[1], (sys.argv[2] == "true")
+req = json.dumps({
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "phone.ringer.set", "arguments": {"vibrateOnRing": want, "haptics": want}},
+}) + "\n"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sock_path)
+s.sendall(req.encode())
+buf = b""
+while b"\n" not in buf:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    buf += chunk
+s.close()
+resp = json.loads(buf.decode().splitlines()[0])
+print(json.dumps(resp.get("result", {}).get("structuredContent", {}) or {}))
+PY
+            ;;
+        dnd)
+            cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}"
+            mkdir -p "$cache_dir"
+            save_file="$cache_dir/andy-pre-dnd-ringer"
+            if [[ "$arg2" == "on" || "$arg2" == "1" || "$arg2" == "true" ]]; then
+                cur=$("$0" ringer get 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ringerMode","normal"))' 2>/dev/null || echo "normal")
+                [[ "$cur" != "silent" ]] && printf '%s\n' "$cur" > "$save_file"
+                sync_feedbackd silent
+                exec python3 - "$sock" <<'PY' 2>/dev/null
+import json, socket, sys
+req = json.dumps({
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "phone.ringer.set", "arguments": {"mode": "silent", "vibrateOnRing": False, "dnd": True}},
+}) + "\n"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sys.argv[1])
+s.sendall(req.encode())
+s.recv(4096)
+s.close()
+PY
+            else
+                prev="normal"
+                [[ -f "$save_file" ]] && prev=$(tr -d '\r\n' < "$save_file")
+                [[ "$prev" != "normal" && "$prev" != "vibrate" ]] && prev="normal"
+                sync_feedbackd "$prev"
+                exec python3 - "$sock" "$prev" <<'PY' 2>/dev/null
+import json, socket, sys
+req = json.dumps({
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "phone.ringer.set", "arguments": {"mode": sys.argv[2], "dnd": False}},
+}) + "\n"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sys.argv[1])
+s.sendall(req.encode())
+s.recv(4096)
+s.close()
+PY
+            fi
+            ;;
+    esac
+
+    out=$(python3 - "$sock" "$action" "${arg2:-auto}" <<'PY' 2>/dev/null
+import json, socket, sys
+sock_path, action, stream = sys.argv[1], sys.argv[2], sys.argv[3]
 req = json.dumps({
     "jsonrpc": "2.0",
     "id": 1,
     "method": "tools/call",
-    "params": {"name": "phone.volume.adjust", "arguments": {"action": action}},
+    "params": {"name": "phone.volume.adjust", "arguments": {"action": action, "stream": stream}},
 }) + "\n"
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(2.0)
@@ -980,6 +1149,291 @@ if old_shade in t:
 if old_list in t and "interactive: contentHeight > height + 1" not in t.split("id: shadeList", 1)[1][:180]:
     t = t.replace(old_list, new_list, 1)
 p.write_text(t)
+PY
+        rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
+    fi
+done
+
+# 5a-3. Wire QuickSettings Media, Ring/Vibrate, and Call volume sliders + DND ringer silence
+#       directly to Android AudioManager via `/usr/local/bin/omarchy-audio-output-volume`
+#       (event-driven on sheet open / user action; zero background polling).
+for qsrel in \
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "usr/share/omarchy/shell/plugins/omamobile.quicksettings/QuickSettings.qml" \
+    "home/andy/.config/omarchy/plugins/omamobile.quicksettings/QuickSettings.qml"; do
+    qsp="$ROOTFS/$qsrel"
+    if [[ -f "$qsp" ]] && ! grep -q "andy-audio-ringer-v1" "$qsp"; then
+        python3 - "$qsp" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+orig = t
+
+t = t.replace(
+    '      case 2: brightness.refresh(); break',
+    '      case 2: brightness.refresh(); audio.refresh(); break',
+    1,
+)
+
+t = t.replace(
+    '      Commons.IpcRegistry.call("notifications", "setDnd", [enabled ? "on" : "off"])',
+    '      Commons.IpcRegistry.call("notifications", "setDnd", [enabled ? "on" : "off"])\n'
+    '      Quickshell.execDetached(["/usr/local/bin/omarchy-audio-output-volume", "dnd", enabled ? "on" : "off"])\n'
+    '      audioRefreshSoon.restart()',
+    1,
+)
+
+old_audio = """  QtObject {
+    id: audio
+
+    // PipeWire names no default sink until something uses one (a volume key
+    // through wpctl did), which left the row "No audio output" after boot.
+    // Fall back to the first audio sink until it does.
+    readonly property var sink: Pipewire.defaultAudioSink || firstSink()
+
+    function firstSink() {
+      var nodes = Pipewire.nodes ? Pipewire.nodes.values : []
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i]
+        if (node && node.isSink && !node.isStream && node.audio) return node
+      }
+      return null
+    }
+    readonly property bool available: !!sink && !!sink.audio
+    readonly property real volume: available ? Math.min(1, sink.audio.volume) : 0
+    readonly property bool muted: available ? sink.audio.muted : false
+    readonly property string icon: {
+      if (!available) return "󰖁"
+      if (muted) return "󰖁"
+      if (volume >= 0.67) return "󰕾"
+      if (volume >= 0.34) return "󰖀"
+      return "󰕿"
+    }
+
+    function setVolume(value) {
+      if (!available) return
+      sink.audio.volume = Math.max(0, Math.min(1, value))
+      if (sink.audio.muted && value > 0) sink.audio.muted = false
+    }
+
+    function toggleMute() {
+      if (available) sink.audio.muted = !sink.audio.muted
+    }
+  }"""
+
+new_audio = """  // andy-audio-ringer-v1
+  QtObject {
+    id: audio
+
+    readonly property var sink: Pipewire.defaultAudioSink || firstSink()
+
+    function firstSink() {
+      var nodes = Pipewire.nodes ? Pipewire.nodes.values : []
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i]
+        if (node && node.isSink && !node.isStream && node.audio) return node
+      }
+      return null
+    }
+
+    property bool andyBacked: false
+    property real andyMedia: 0.5
+    property bool andyMuted: false
+    property real ringVolume: 0.5
+    property real callVolume: 0.5
+    property string ringerMode: "normal"
+    property bool vibrateOnRing: true
+    property var pendingWrite: null
+
+    readonly property bool hasPw: !!sink && !!sink.audio
+    readonly property bool available: hasPw || andyBacked
+    readonly property real volume: hasPw ? Math.min(1, sink.audio.volume) : andyMedia
+    readonly property bool muted: hasPw ? sink.audio.muted : andyMuted
+    readonly property string icon: {
+      if (!available) return "󰖁"
+      if (muted || volume <= 0.001) return "󰖁"
+      if (volume >= 0.67) return "󰕾"
+      if (volume >= 0.34) return "󰖀"
+      return "󰕿"
+    }
+    readonly property string ringIcon: {
+      if (ringerMode === "silent") return "󰂛"
+      if (ringerMode === "vibrate" || ringVolume <= 0.001) return "󰕳"
+      return "󰂚"
+    }
+    readonly property string callIcon: "󰏲"
+
+    function refresh() {
+      if (!audioRead.running) audioRead.running = true
+    }
+
+    function applyStateJson(raw) {
+      try {
+        var d = JSON.parse(String(raw || "").trim())
+        if (!d || typeof d !== "object") return
+        andyBacked = true
+        if (isFinite(d.mediaPercent)) andyMedia = Math.max(0, Math.min(1, d.mediaPercent / 100))
+        if (d.muted !== undefined) andyMuted = !!d.muted
+        if (isFinite(d.ringPercent)) ringVolume = Math.max(0, Math.min(1, d.ringPercent / 100))
+        if (isFinite(d.callPercent)) callVolume = Math.max(0, Math.min(1, d.callPercent / 100))
+        if (typeof d.ringerMode === "string" && d.ringerMode.length > 0) ringerMode = d.ringerMode
+        if (d.vibrateOnRing !== undefined) vibrateOnRing = !!d.vibrateOnRing
+      } catch (e) {}
+    }
+
+    function queueWrite(cmd) {
+      pendingWrite = cmd
+      if (!audioWrite.running) flush()
+    }
+
+    function flush() {
+      if (!pendingWrite) return
+      audioWrite.command = pendingWrite
+      pendingWrite = null
+      audioWrite.running = true
+    }
+
+    function setVolume(value) {
+      var v = Math.max(0, Math.min(1, value))
+      if (hasPw) {
+        sink.audio.volume = v
+        if (sink.audio.muted && v > 0) sink.audio.muted = false
+        return
+      }
+      if (!andyBacked) return
+      andyMedia = v
+      andyMuted = (v <= 0.001)
+      queueWrite(["/usr/local/bin/omarchy-audio-output-volume", "set", String(Math.round(v * 100)), "media"])
+    }
+
+    function toggleMute() {
+      if (hasPw) {
+        sink.audio.muted = !sink.audio.muted
+        return
+      }
+      if (!andyBacked) return
+      var nextPct = (andyMuted || andyMedia <= 0.001) ? 50 : 0
+      andyMedia = nextPct / 100
+      andyMuted = (nextPct === 0)
+      queueWrite(["/usr/local/bin/omarchy-audio-output-volume", "set", String(nextPct), "media"])
+    }
+
+    function setRingVolume(value) {
+      if (!andyBacked) return
+      var v = Math.max(0, Math.min(1, value))
+      ringVolume = v
+      if (v > 0.001) ringerMode = "normal"
+      else if (ringerMode === "normal") ringerMode = "vibrate"
+      queueWrite(["/usr/local/bin/omarchy-audio-output-volume", "set", String(Math.round(v * 100)), "ring"])
+    }
+
+    function cycleRinger() {
+      if (!andyBacked) return
+      if (ringerMode === "normal") {
+        ringerMode = "vibrate"
+        ringVolume = 0
+      } else if (ringerMode === "vibrate") {
+        ringerMode = "silent"
+        ringVolume = 0
+        vibrateOnRing = false
+      } else {
+        ringerMode = "normal"
+        vibrateOnRing = true
+        if (ringVolume <= 0.001) ringVolume = 0.5
+      }
+      queueWrite(["/usr/local/bin/omarchy-audio-output-volume", "ringer", ringerMode])
+    }
+
+    function setCallVolume(value) {
+      if (!andyBacked) return
+      var v = Math.max(0, Math.min(1, value))
+      callVolume = v
+      queueWrite(["/usr/local/bin/omarchy-audio-output-volume", "set", String(Math.round(v * 100)), "call"])
+    }
+
+    function toggleCallMute() {
+      if (!andyBacked) return
+      var nextPct = (callVolume <= 0.08) ? 60 : 0
+      callVolume = nextPct / 100
+      queueWrite(["/usr/local/bin/omarchy-audio-output-volume", "set", String(nextPct), "call"])
+    }
+  }
+
+  Process {
+    id: audioRead
+    command: ["/usr/local/bin/omarchy-audio-output-volume", "state"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: audio.applyStateJson(text)
+    }
+  }
+
+  Process {
+    id: audioWrite
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (!audio.pendingWrite) audio.applyStateJson(text)
+      }
+    }
+    onExited: audio.flush()
+  }
+
+  Timer {
+    id: audioRefreshSoon
+    interval: 180
+    onTriggered: audio.refresh()
+  }"""
+
+old_slider = """            SliderRow {
+              visible: root.expanded
+              width: parent.width
+              icon: audio.icon
+              value: audio.volume
+              available: audio.available
+              unavailableText: "No audio output"
+              onMoved: function(value) { audio.setVolume(value) }
+              onIconClicked: audio.toggleMute()
+            }"""
+
+new_slider = """            SliderRow {
+              visible: root.expanded
+              width: parent.width
+              icon: audio.icon
+              value: audio.volume
+              available: audio.available
+              unavailableText: "No audio output"
+              onMoved: function(value) { audio.setVolume(value) }
+              onIconClicked: audio.toggleMute()
+            }
+
+            SliderRow {
+              visible: root.expanded && audio.andyBacked
+              width: parent.width
+              icon: audio.ringIcon
+              value: audio.ringVolume
+              available: audio.andyBacked
+              onMoved: function(value) { audio.setRingVolume(value) }
+              onIconClicked: audio.cycleRinger()
+            }
+
+            SliderRow {
+              visible: root.expanded && audio.andyBacked
+              width: parent.width
+              icon: audio.callIcon
+              value: audio.callVolume
+              available: audio.andyBacked
+              onMoved: function(value) { audio.setCallVolume(value) }
+              onIconClicked: audio.toggleCallMute()
+            }"""
+
+if old_audio in t:
+    t = t.replace(old_audio, new_audio, 1)
+if old_slider in t:
+    t = t.replace(old_slider, new_slider, 1)
+
+if t != orig:
+    p.write_text(t)
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
