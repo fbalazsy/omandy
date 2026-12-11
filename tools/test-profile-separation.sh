@@ -21,6 +21,54 @@ if [[ -x "$ANDY_DIR/shell/andy-session.sh" ]]; then
     grep -q "profile=omamobile" <<<"$out_oma"
 fi
 
+# 2b. If the sibling `andy` checkout carries the spec, no retired andy identifier may remain here
+#     (`replaces:` in spec/naming.yaml and the `phone.*` names replaced by spec/interfaces methods).
+if [[ -f "$ANDY_DIR/spec/naming.yaml" ]] && python3 -c 'import yaml' 2>/dev/null; then
+    python3 - "$ANDY_DIR/spec" "$REPO_ROOT" <<'PY'
+import pathlib, re, subprocess, sys
+import yaml
+
+spec, repo = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+retired = set()
+
+def collect(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "replaces":
+                retired.update([v] if isinstance(v, str) else v)
+            else:
+                collect(v)
+    elif isinstance(node, list):
+        for v in node:
+            collect(v)
+
+collect(yaml.safe_load((spec / "naming.yaml").read_text()))
+for f in sorted((spec / "interfaces").glob("*.yaml")):
+    for m in (yaml.safe_load(f.read_text()).get("methods") or {}).values():
+        r = m.get("replaces")
+        if isinstance(r, str) and r.startswith("phone."):
+            retired.add(r)
+pats = [(n, re.compile(r"(?<![\w.-])" + re.escape(n) + (r"(?![\w-])" if n[-1].isalnum() else ""))) for n in retired]
+files = subprocess.run(["git", "-C", str(repo), "ls-files", "-co", "--exclude-standard"],
+                       capture_output=True, text=True, check=True).stdout.split()
+bad = []
+for rel in files:
+    if rel == "tools/test-profile-separation.sh":
+        continue
+    try:
+        lines = (repo / rel).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        continue
+    for no, line in enumerate(lines, 1):
+        for name, pat in pats:
+            if pat.search(line):
+                bad.append(f"{rel}:{no}: retired identifier {name}")
+if bad:
+    print("\n".join(bad), file=sys.stderr)
+    sys.exit(1)
+PY
+fi
+
 # 3. Verify idempotent `rootfs-sync.sh` twice against a synthetic rootfs
 SYN_ROOT="$TMP_HOME/rootfs"
 mkdir -p \

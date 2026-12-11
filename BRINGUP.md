@@ -71,7 +71,14 @@ Based on Step 1's probe:
 | `/dev/kvm` + Android Virtualization Framework (Pixel 7–10) | **AVF `AF_VSOCK` + `SCM_RIGHTS`** | Full Linux VM with native Docker/namespaces support. |
 | None of the above | **Software `llvmpipe` fallback** | Works for initial bring-up while GPU backend is configured. |
 
-Follow `../andy/README.md` to build/install the `andy` substrate (`AndyAgentCore`, `AndySurfaceHost`, `andy-linuxd`, static `andy` CLI/daemon) for the detected device.
+Follow `../andy/README.md` to build/install the `andy` substrate (`AndyFramework`, `AndySurface`, `andy-supervisor`, static `andy` CLI and `andyd` daemon) for the detected device.
+
+Linux programs reach the Android side through the Varlink interfaces `org.andy.*` defined in `../andy/spec/interfaces/` (socket `/run/andy/org.andy.Framework` inside the session). Once the session is up, confirm the framework answers:
+
+```bash
+andy introspect
+andy call org.andy.System.GetHardware '{}'
+```
 
 ---
 
@@ -132,5 +139,6 @@ Verify each item directly on the phone and report pass/fail to the user:
 - [ ] **Cameras:** All mapped lenses switch cleanly in `omacam`
 - [ ] **Lockscreen & Sleep:** Touch PIN unlock via `pam_andy.so`; screen-off freezes container cleanly and wakes without black screen
 - [ ] **Android Apps:** At least one Android app opens as a Wayland window via `andy-app-window`
+- [ ] **Framework:** `andy call org.andy.Telephony.GetState '{}'` and `andy call org.andy.Audio.GetRinger '{}'` return replies; QuickSettings volume, ringer, location, NFC and power-saver tiles change the Android state
 
 If any phone-specific tweak was needed beyond the 3 files in Step 3, summarize it clearly for the user so it can be contributed upstream to `fbalazsy/andy` or `derekross/omamobile`.

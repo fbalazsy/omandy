@@ -14,7 +14,7 @@ name = "kanagawa"
 wallpaper = "theme"
 
 [apps]
-install = ["AndyBridge", "AndySurfaceHost", "GmsCore", "GsfProxy"]
+install = ["AndyFramework", "AndySurface", "GmsCore", "GsfProxy"]
 remove  = []
 
 [settings]

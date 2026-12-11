@@ -267,7 +267,7 @@ def run_daemon(args):
                 _, _, _, _, _, cur_tr = get_monitor_info(args.monitor)
                 self.current_transform = cur_tr
                 self.locked_transform = cur_tr if cur_tr in (0, 1, 3) else 0
-                self._sync_surface_host_transform(cur_tr)
+                self._sync_surface_transform(cur_tr)
             self._refresh_display_hints()
             self._update_sensor_claim()
             self._reconcile()
@@ -283,7 +283,7 @@ def run_daemon(args):
             except (OSError, subprocess.TimeoutExpired):
                 return subprocess.CompletedProcess(cmd_args, 1, "", "")
 
-        def _sync_surface_host_transform(self, transform):
+        def _sync_surface_transform(self, transform):
             if args.dry_run:
                 return
             r = self._busctl(
@@ -545,7 +545,7 @@ def run_daemon(args):
             if target != self.current_transform:
                 if apply_transform(target, args.monitor, args.dry_run):
                     self.current_transform = target
-                    self._sync_surface_host_transform(target)
+                    self._sync_surface_transform(target)
             if self.current_transform != 0 and self.next_lock_check == 0.0:
                 self.next_lock_check = time.monotonic() + 2.0
             elif self.current_transform == 0:
