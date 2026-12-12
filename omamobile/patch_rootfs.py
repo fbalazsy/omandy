@@ -1508,21 +1508,36 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
 """
                 t = t[:win_end] + pill + t[win_end:]
 
-        # 5a-2c: pause 3s notification subprocess poll during active vertical scroll / drag
+        # 5a-2c: replace 3s notification subprocess polling timer with event-driven FileView watchers
         old_notif_timer = """  Timer {
     interval: 3000
     repeat: true
     running: root.opened
     onTriggered: root.refreshNotifications()
   }"""
-        new_notif_timer = """  Timer {
+        old_notif_timer_v2 = """  Timer {
     interval: 3000
     repeat: true
     running: root.opened && !root.openRefreshMoving
     onTriggered: root.refreshNotifications()
   }"""
+        new_notif_watcher = """  // andy-notif-event-driven: zero-polling FileView triggers instead of 3 s subprocess Timer
+  FileView {
+    path: root.notificationsDir + "/live.json"
+    watchChanges: root.opened
+    printErrors: false
+    onFileChanged: if (root.opened && !root.openRefreshMoving) root.refreshNotifications()
+  }
+  FileView {
+    path: root.notificationsDir + "/history.json"
+    watchChanges: root.opened
+    printErrors: false
+    onFileChanged: if (root.opened && !root.openRefreshMoving) root.refreshNotifications()
+  }"""
         if old_notif_timer in t:
-            t = t.replace(old_notif_timer, new_notif_timer, 1)
+            t = t.replace(old_notif_timer, new_notif_watcher, 1)
+        elif old_notif_timer_v2 in t:
+            t = t.replace(old_notif_timer_v2, new_notif_watcher, 1)
 
         # 5a-3: Media, Ring/Vibrate, Call sliders + DND ringer silence
         if "andy-audio-ringer-v1" not in t:
@@ -1845,21 +1860,20 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
           Connections {
             target: root
             function onOpenedChanged() {
-              if (root.opened && preview.captureSource) preview.captureFrame()
+              if (root.opened && preview.captureSource && Math.abs(slot.index - cards.currentIndex) <= 1) preview.captureFrame()
             }
           }
 
           Timer {
             id: saveThumb
-            interval: 80
+            interval: 350
             onTriggered: {
-              if (!root.opened || !preview.hasContent || !card.thumbFile) return
+              if (!root.opened || cards.moving || !preview.hasContent || !card.thumbFile) return
               var w = Math.max(120, Math.round(card.width))
               var h = Math.max(120, Math.round(card.height))
               preview.grabToImage(function(res) {
                 if (res && card.thumbFile) {
                   res.saveToFile(card.thumbFile)
-                  card.thumbVersion += 1
                 }
               }, Qt.size(w, h))
             }
@@ -2439,8 +2453,8 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
             _write_file(lock_view, t.replace(old, new, 1))
             changed = True
 
-    # Relax LockBattery's redundant 15 s process-spawning poll to 60 s on `andy`
-    # (onLitChanged still refreshes immediately on wake; UPower is event-driven).
+    # Disable LockBattery's redundant process-spawning poll on `andy`
+    # (onLitChanged refreshes immediately on wake; UPower D-Bus is 100% event-driven).
     for rel in (
         "usr/share/omarchy/shell/plugins/lock/LockBattery.qml",
         "usr/share/omarchy/shell/plugins/lock/Battery.qml",
@@ -2449,10 +2463,14 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
         if not p.is_file():
             continue
         t = p.read_text(encoding="utf-8", errors="ignore")
-        old = "    interval: 15000\n    repeat: true\n    running: battery.lit"
-        new = "    interval: 60000\n    repeat: true\n    running: battery.lit"
-        if old in t:
-            _write_file(p, t.replace(old, new, 1))
+        old1 = "    interval: 15000\n    repeat: true\n    running: battery.lit"
+        old2 = "    interval: 60000\n    repeat: true\n    running: battery.lit"
+        new = '    interval: 60000\n    repeat: true\n    running: battery.lit && Quickshell.env("ANDY_RUNTIME_DIR") === ""'
+        if old1 in t and 'ANDY_RUNTIME_DIR' not in t:
+            _write_file(p, t.replace(old1, new, 1))
+            changed = True
+        elif old2 in t and 'ANDY_RUNTIME_DIR' not in t:
+            _write_file(p, t.replace(old2, new, 1))
             changed = True
 
     if changed:

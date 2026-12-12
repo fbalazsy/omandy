@@ -804,7 +804,9 @@ Item {
 
             self.assertTrue(MOD.patch_quicksettings_qml(root))
             qs_out = qs.read_text(encoding="utf-8")
-            self.assertIn("running: root.opened && !root.openRefreshMoving", qs_out)
+            self.assertIn("andy-notif-event-driven", qs_out)
+            self.assertIn("watchChanges: root.opened", qs_out)
+            self.assertNotIn("interval: 3000", qs_out)
             self.assertFalse(MOD.patch_quicksettings_qml(root))
 
 

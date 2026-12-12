@@ -79,10 +79,11 @@ else
 end
 
 -- 3. Smooth high-refresh compositing + vanilla omamobile lockscreen (ext-session-lock-v1).
---    `damage_tracking = 0` avoids multi-buffer DMA-BUF FBO buffer-age partial-damage artefacts.
+--    `damage_tracking = 1` (monitor) still renders the full monitor on non-empty damage
+--    (avoiding mode=2 partial-damage buffer_age artefacts) while skipping zero-damage frames.
 hl.config({
   debug = {
-    damage_tracking = 0,
+    damage_tracking = 1,
     disable_logs = not path_exists("/home/andy/Phone/Download/.andy-debug-log"),
   },
   render = {

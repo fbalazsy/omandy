@@ -62,18 +62,21 @@ for dir in "$HOME/.local/share/applications" /usr/local/share/applications /usr/
     fi
 done
 
-for dir in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications; do
-    [[ -d "$dir" ]] || continue
-    for f in "$dir"/*.desktop; do
-        [[ -f "$f" ]] || continue
-        name_line=$(grep -m1 '^Name=' "$f" 2>/dev/null | cut -d= -f2- || true)
-        wm_line=$(grep -m1 '^StartupWMClass=' "$f" 2>/dev/null | cut -d= -f2- || true)
-        if [[ "${name_line,,}" == "$app_clean_lc" || "${name_line,,}" == "$app_lc" || "${wm_line,,}" == "$app_clean_lc" ]]; then
-            base="$(basename "$f" .desktop)"
-            launch_id "$base"
-        fi
-    done
-done
+matched=$(awk -v target="$app_clean_lc" -v full="$app_lc" '
+    FNR == 1 { name = ""; wm = "" }
+    /^Name=/ && name == "" { name = tolower(substr($0, 6)) }
+    /^StartupWMClass=/ && wm == "" { wm = tolower(substr($0, 16)) }
+    (name == target || name == full || wm == target) {
+        f = FILENAME
+        sub(/^.*\//, "", f)
+        sub(/\.desktop$/, "", f)
+        print f
+        exit 0
+    }
+' "$HOME/.local/share/applications"/*.desktop /usr/local/share/applications/*.desktop /usr/share/applications/*.desktop 2>/dev/null || true)
+if [[ -n "$matched" ]]; then
+    launch_id "$matched"
+fi
 
 # 4. Last resort: omarchy-hyprland-focus-app
 if command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
