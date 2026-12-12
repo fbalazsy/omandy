@@ -18,6 +18,8 @@ export GIO_USE_VFS="${GIO_USE_VFS:-local}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}"
 export MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-131072}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-256M}"
+export QT_QML_DISK_CACHE_PATH="${QT_QML_DISK_CACHE_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/qmlcache}"
 export TERMINAL="${TERMINAL:-xdg-terminal-exec}"
 export EDITOR="${EDITOR:-omarchy-launch-editor --inline}"
 if [[ ! -e /dev/dri/renderD128 ]]; then
