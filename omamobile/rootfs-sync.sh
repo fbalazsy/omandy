@@ -254,12 +254,12 @@ if [[ -f "$PROFILE_DIR/patch_rootfs.py" ]]; then
     if command -v python3 >/dev/null 2>&1; then
         ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
         ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
-            python3 "$PROFILE_DIR/patch_rootfs.py" "$ROOTFS" "$TARGET_UID" "$TARGET_GID"
+            python3 "$PROFILE_DIR/patch_rootfs.py" "${ROOTFS:-/}" "$TARGET_UID" "$TARGET_GID"
     elif [[ -x "$ROOTFS/usr/bin/python3" ]]; then
         cp -f "$PROFILE_DIR/patch_rootfs.py" "$ROOTFS/tmp/.andy-patch-rootfs.py"
         ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
         ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
-            chroot "$ROOTFS" /usr/bin/python3 /tmp/.andy-patch-rootfs.py / "$TARGET_UID" "$TARGET_GID"
+            chroot "${ROOTFS:-/}" /usr/bin/python3 /tmp/.andy-patch-rootfs.py / "$TARGET_UID" "$TARGET_GID"
         rm -f "$ROOTFS/tmp/.andy-patch-rootfs.py"
     fi
 fi

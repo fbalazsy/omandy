@@ -2563,7 +2563,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args:
         print("Usage: patch_rootfs.py <rootfs_dir> [uid] [gid]", file=sys.stderr)
         return 2
-    rootfs = pathlib.Path(args[0]).resolve()
+    rootfs = pathlib.Path(args[0] or "/").resolve()
     uid = int(args[1]) if len(args) > 1 else 10500
     gid = int(args[2]) if len(args) > 2 else 10500
     display_mode = os.environ.get("ANDY_DISPLAY_MODE", "")
