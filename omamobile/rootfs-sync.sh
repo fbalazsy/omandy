@@ -47,7 +47,7 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             /system_ext/bin/andy \
             /system_ext/bin/andy-app-window \
             /system_ext/bin/andy-session \
-            /system_ext/bin/andy-universal \
+            /system_ext/bin/andy-venus \
             "$ROOTFS/var/lib/pacman/local"
         do
             if [[ -e "$f" ]]; then
@@ -80,7 +80,7 @@ if [[ -f /system_ext/etc/andy/andy_drv_video.so ]]; then
     cp -f /system_ext/etc/andy/andy_drv_video.so "$ROOTFS/usr/lib/dri/andy_drv_video.so"
     chmod 0755 "$ROOTFS/usr/lib/dri/andy_drv_video.so"
 fi
-for sys_bin in andy andy-app-window andy-session andy-universal; do
+for sys_bin in andy andy-app-window andy-session andy-venus; do
     if [[ -x "/system_ext/bin/$sys_bin" ]]; then
         cp -f "/system_ext/bin/$sys_bin" "$ROOTFS/usr/local/bin/$sys_bin"
         chmod 0755 "$ROOTFS/usr/local/bin/$sys_bin"

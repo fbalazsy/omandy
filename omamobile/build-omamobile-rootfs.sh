@@ -416,7 +416,7 @@ account    required    pam_permit.so
 EOF
 sudo chmod 0644 "$ROOTFS/etc/pam.d/andy-auth"
 
-sudo install -m 0755 "$ANDY_REPO_DIR/shell/andy-session.sh" "$ROOTFS/usr/local/bin/andy-session"
+sudo install -m 0755 "$ANDY_REPO_DIR/session/andy-session.sh" "$ROOTFS/usr/local/bin/andy-session"
 sudo install -m 0755 "$SCRIPT_DIR/omamobile-session.sh" "$ROOTFS/usr/local/bin/omamobile-session"
 sudo install -m 0644 "$SCRIPT_DIR/device.lua" "$ROOTFS/etc/andy/profiles/omamobile/device.lua"
 sudo install -m 0644 "$SCRIPT_DIR/lenses.example.toml" "$ROOTFS/etc/andy/profiles/omamobile/lenses.example.toml"

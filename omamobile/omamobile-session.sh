@@ -10,7 +10,7 @@ for candidate in \
     "$(command -v andy-session 2>/dev/null || true)" \
     "/usr/local/bin/andy-session" \
     "/system_ext/bin/andy-session" \
-    "${ANDY_REPO_DIR:-$SCRIPT_DIR/../../andy}/shell/andy-session.sh" \
+    "${ANDY_REPO_DIR:-$SCRIPT_DIR/../../andy}/session/andy-session.sh" \
     "$SCRIPT_DIR/andy-session.sh"; do
     if [[ -n "$candidate" && -x "$candidate" ]]; then
         exec "$candidate" "$@"

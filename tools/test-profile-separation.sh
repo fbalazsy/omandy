@@ -16,7 +16,7 @@ TMP_HOME="$(mktemp -d)"
 trap 'rm -rf "$TMP_HOME"' EXIT
 
 # 2. If sibling `andy` driver checkout is available, verify dry-run session handoff & zero leakage
-if [[ -x "$ANDY_DIR/shell/andy-session.sh" ]]; then
+if [[ -x "$ANDY_DIR/session/andy-session.sh" ]]; then
     out_oma="$(HOME="$TMP_HOME" XDG_RUNTIME_DIR="$TMP_HOME/run" ANDY_RUNTIME_DIR="$TMP_HOME/andy" ANDY_REPO_DIR="$ANDY_DIR" bash "$REPO_ROOT/omamobile/omamobile-session.sh" --dry-run)"
     grep -q "profile=omamobile" <<<"$out_oma"
 fi
