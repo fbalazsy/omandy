@@ -133,6 +133,7 @@ LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
+QV4_FORCE_INTERPRETER=1
 QT_QPA_PLATFORMTHEME=
 QS_DISABLE_CRASH_HANDLER=1
 QS_DISABLE_DMABUF=1
