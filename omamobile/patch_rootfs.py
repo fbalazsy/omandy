@@ -2293,6 +2293,22 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
             lock_view.write_text(t.replace(old, new, 1), encoding="utf-8")
             changed = True
 
+    # Relax LockBattery's redundant 15 s process-spawning poll to 60 s on `andy`
+    # (onLitChanged still refreshes immediately on wake; UPower is event-driven).
+    for rel in (
+        "usr/share/omarchy/shell/plugins/lock/LockBattery.qml",
+        "usr/share/omarchy/shell/plugins/lock/Battery.qml",
+    ):
+        p = rootfs / rel
+        if not p.is_file():
+            continue
+        t = p.read_text(encoding="utf-8", errors="ignore")
+        old = "    interval: 15000\n    repeat: true\n    running: battery.lit"
+        new = "    interval: 60000\n    repeat: true\n    running: battery.lit"
+        if old in t:
+            p.write_text(t.replace(old, new, 1), encoding="utf-8")
+            changed = True
+
     if changed:
         _clear_qml_cache(rootfs)
     return changed
