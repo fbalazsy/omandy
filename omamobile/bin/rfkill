@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Generic `rfkill` adapter for `omamobile.quicksettings` Airplane mode + NFC tiles backed by `andy`.
+set -euo pipefail
+sock="${ANDY_FRAMEWORK_SOCKET:-/run/andy/org.andy.Framework}"
+
+case "${1:-}" in
+    block)
+        [[ -S "$sock" ]] || exit 0
+        [[ "${2:-}" == "wlan" ]] && exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":true}' >/dev/null
+        [[ "${2:-}" == "nfc" ]] && { andy call org.andy.Nfc.SetEnabled '{"enabled":false}' >/dev/null 2>&1 || true; exit 0; }
+        exit 0
+        ;;
+    unblock)
+        [[ -S "$sock" ]] || exit 0
+        [[ "${2:-}" == "wlan" ]] && exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":false}' >/dev/null
+        [[ "${2:-}" == "nfc" ]] && { andy call org.andy.Nfc.SetEnabled '{"enabled":true}' >/dev/null 2>&1 || true; exit 0; }
+        exit 0
+        ;;
+    *)
+        if [[ ! -S "$sock" ]]; then
+            printf 'wlan unblocked\nbluetooth unblocked\nwwan unblocked\n'
+            exit 0
+        fi
+        tel=$(andy call org.andy.Telephony.GetState 2>/dev/null || printf '{}')
+        [[ -n "$tel" ]] || tel='{}'
+        state=$(printf '%s' "$tel" | jq -r 'if (.state.airplaneMode == true) then "blocked" else "unblocked" end' 2>/dev/null || echo "unblocked")
+        [[ "$state" == "blocked" ]] || state="unblocked"
+        printf 'wlan %s\nbluetooth %s\nwwan %s\n' "$state" "$state" "$state"
+        if nfc=$(andy call org.andy.Nfc.GetState 2>/dev/null); then
+            nfc_line=$(printf '%s' "$nfc" | jq -r 'if .available == true then "nfc " + (if .enabled == true then "unblocked" else "blocked" end) else empty end' 2>/dev/null || true)
+            [[ -n "$nfc_line" ]] && printf '%s\n' "$nfc_line"
+        fi
+        ;;
+esac

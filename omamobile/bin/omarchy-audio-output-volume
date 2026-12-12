@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Route hardware volume keys, QuickSettings sliders, ringer mode and vibration to the
+# Android audio policy (`org.andy.Audio` over Varlink) and display the Omarchy OSD.
+action="${1:-get}"
+arg2="${2:-}"
+arg3="${3:-}"
+sock="${ANDY_FRAMEWORK_SOCKET:-/run/andy/org.andy.Framework}"
+
+sync_feedbackd() {
+    local mode="$1"
+    command -v gsettings >/dev/null 2>&1 || return 0
+    case "$mode" in
+        silent)  gsettings set org.sigxcpu.feedbackd profile silent 2>/dev/null || true ;;
+        vibrate) gsettings set org.sigxcpu.feedbackd profile quiet 2>/dev/null || true ;;
+        normal)  gsettings set org.sigxcpu.feedbackd profile full 2>/dev/null || true ;;
+    esac
+}
+
+# omarchy/omamobile stream name -> `org.andy.Audio.Stream` JSON member (with trailing comma);
+# empty for `auto`, which lets Android pick the active stream.
+stream_member() {
+    case "${1:-auto}" in
+        media|music)      printf '"stream":"music",' ;;
+        ring)             printf '"stream":"ring",' ;;
+        call|voice_call)  printf '"stream":"voice_call",' ;;
+        notification)     printf '"stream":"notification",' ;;
+        alarm)            printf '"stream":"alarm",' ;;
+    esac
+}
+
+get_ringer_json() {
+    local raw
+    raw=$(andy call org.andy.Audio.GetRinger 2>/dev/null) || return 1
+    printf '%s' "$raw" | jq -c '
+      (.ringer // {}) as $r |
+      {
+        ringerMode: ($r.mode // "normal"),
+        dnd: ($r.doNotDisturb == true),
+        vibrateOnRing: (if $r.vibrateOnRing == null then true else ($r.vibrateOnRing != false) end),
+        haptics: (if $r.haptics == null then true else ($r.haptics != false) end)
+      }' 2>/dev/null
+}
+
+if [[ -S "$sock" ]]; then
+    case "$action" in
+        state|get-json)
+            media=$(andy call org.andy.Audio.GetVolume '{"stream":"music"}' 2>/dev/null) || exit 1
+            ring=$(andy call org.andy.Audio.GetVolume '{"stream":"ring"}' 2>/dev/null) || exit 1
+            voice=$(andy call org.andy.Audio.GetVolume '{"stream":"voice_call"}' 2>/dev/null) || exit 1
+            rg=$(andy call org.andy.Audio.GetRinger 2>/dev/null) || exit 1
+            tel=$(andy call org.andy.Telephony.GetState 2>/dev/null || printf '{}')
+            [[ -n "$tel" ]] || tel='{}'
+            jq -nc \
+                --argjson media "$media" \
+                --argjson ring "$ring" \
+                --argjson voice "$voice" \
+                --argjson rg "$rg" \
+                --argjson tel "$tel" '
+              ($rg.ringer // {}) as $r |
+              (($tel.state.calls // []) | map(.state | tostring)) as $states |
+              {
+                mediaPercent: (($media.percent // 0) | floor),
+                ringPercent: (($ring.percent // 0) | floor),
+                callPercent: (($voice.percent // 50) | floor),
+                ringerMode: ($r.mode // "normal"),
+                vibrateOnRing: (if $r.vibrateOnRing == null then true else ($r.vibrateOnRing != false) end),
+                haptics: (if $r.haptics == null then true else ($r.haptics != false) end),
+                inCall: ($states | any(. == "dialing" or . == "ringing_out" or . == "active" or . == "held" or . == "waiting")),
+                ringing: ($states | any(. == "ringing_in")),
+                muted: ($media.muted == true)
+              }'
+            exit $?
+            ;;
+        set)
+            params=$(jq -nc --arg p "${arg2:-0}" --arg s "${arg3:-media}" '
+              (($p | tonumber | trunc) | if . < 0 then 0 elif . > 100 then 100 else . end) as $pct |
+              ({
+                media: "music", music: "music", ring: "ring",
+                call: "voice_call", voice_call: "voice_call",
+                notification: "notification", alarm: "alarm"
+              }[$s]) as $st |
+              if $st then {percent: $pct, stream: $st} else {percent: $pct} end
+            ' 2>/dev/null) || exit 1
+            resp=$(andy call org.andy.Audio.SetVolume "$params" 2>/dev/null) || exit 1
+            printf '%s' "$resp" | jq -c '.'
+            exit $?
+            ;;
+        ringer)
+            case "${arg2:-get}" in
+                normal|vibrate|silent)
+                    andy call org.andy.Audio.SetRinger "{\"mode\":\"$arg2\"}" >/dev/null 2>&1 || true
+                    ;;
+            esac
+            out=$(get_ringer_json) || out=""
+            rmode=$(printf '%s' "$out" | jq -r '.ringerMode // "normal"' 2>/dev/null || echo "normal")
+            [[ -n "$rmode" ]] || rmode="normal"
+            sync_feedbackd "$rmode"
+            printf '%s\n' "$out"
+            exit 0
+            ;;
+        vibrate)
+            val="true"
+            [[ "$arg2" == "off" || "$arg2" == "0" || "$arg2" == "false" ]] && val="false"
+            andy call org.andy.Audio.SetRinger "{\"vibrateOnRing\":$val,\"haptics\":$val}" >/dev/null 2>&1 || exit 1
+            get_ringer_json
+            exit $?
+            ;;
+        dnd)
+            cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}"
+            mkdir -p "$cache_dir"
+            save_file="$cache_dir/andy-pre-dnd-ringer"
+            if [[ "$arg2" == "on" || "$arg2" == "1" || "$arg2" == "true" ]]; then
+                cur=$(andy call org.andy.Audio.GetRinger 2>/dev/null | jq -r '.ringer.mode // "normal"' 2>/dev/null || echo "normal")
+                [[ -n "$cur" ]] || cur="normal"
+                [[ "$cur" != "silent" ]] && printf '%s\n' "$cur" > "$save_file"
+                sync_feedbackd silent
+                andy call org.andy.Audio.SetRinger '{"mode":"silent","vibrateOnRing":false,"doNotDisturb":true}' >/dev/null 2>&1 || true
+            else
+                prev="normal"
+                [[ -f "$save_file" ]] && prev=$(tr -d '\r\n' < "$save_file")
+                [[ "$prev" != "normal" && "$prev" != "vibrate" ]] && prev="normal"
+                sync_feedbackd "$prev"
+                andy call org.andy.Audio.SetRinger "{\"mode\":\"$prev\",\"doNotDisturb\":false}" >/dev/null 2>&1 || true
+            fi
+            exit 0
+            ;;
+    esac
+
+    # Hardware Volume Up/Down/Mute keys: one `andy call` (static binary).
+    member="$(stream_member "${arg2:-auto}")"
+    params=""
+    case "$action" in
+        raise|lower|mute|unmute) params="{${member}\"step\":\"$action\"}" ;;
+        mute-toggle)             params="{${member}\"step\":\"toggle_mute\"}" ;;
+        [+-][0-9]*)
+            cur_out=$(andy call org.andy.Audio.GetVolume "{${member%,}}" 2>/dev/null || true)
+            if [[ "$cur_out" =~ \"percent\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+                new=$(( BASH_REMATCH[1] + action ))
+                (( new < 0 )) && new=0
+                (( new > 100 )) && new=100
+                params="{${member}\"percent\":$new}"
+            fi
+            ;;
+    esac
+    if [[ -n "$params" ]]; then
+        resp=$(andy call org.andy.Audio.SetVolume "$params" 2>/dev/null || true)
+        if [[ "$resp" =~ \"percent\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
+            pct="${BASH_REMATCH[1]}"
+            icon="volume-high"
+            if [[ "$resp" =~ \"muted\"[[:space:]]*:[[:space:]]*true || "$pct" -eq 0 ]]; then
+                icon="volume-muted"
+            fi
+            exec omarchy-osd -i "$icon" -p "$pct"
+        fi
+    fi
+fi
+exec /usr/share/omarchy/bin/omarchy-audio-output-volume "$@"

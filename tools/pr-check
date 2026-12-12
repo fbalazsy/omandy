@@ -47,10 +47,15 @@ def main() -> int:
         if p.suffix.lower() in FORBIDDEN_EXTS or rel.startswith("keys/"):
             errs.append(f"forbidden binary or key path: {rel}")
             continue
-        if p.suffix == ".sh":
-            r = subprocess.run(["bash", "-n", str(p)], capture_output=True, text=True)
+        if p.suffix == ".sh" or rel.startswith("omamobile/bin/"):
+            try:
+                first_line = p.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+            except (OSError, IndexError):
+                first_line = ""
+            shell = "sh" if first_line.strip() == "#!/bin/sh" else "bash"
+            r = subprocess.run([shell, "-n", str(p)], capture_output=True, text=True)
             if r.returncode != 0:
-                errs.append(f"bash -n failed for {rel}: {r.stderr.strip()}")
+                errs.append(f"{shell} -n failed for {rel}: {r.stderr.strip()}")
         if p.suffix == ".py" or rel in ("tools/pr-check", "tools/phone-smoke", "tools/andy-probe", "signing/andy-avb", "signing/andy-flash"):
             try:
                 py_compile.compile(str(p), doraise=True)

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Mobile data / data roaming adapter backed by `org.andy.Telephony` over Varlink.
+set -euo pipefail
+bool() { [[ "${1:-on}" == "off" || "${1:-on}" == "0" || "${1:-on}" == "false" ]] && echo false || echo true; }
+case "${1:-}" in
+    data)
+        exec andy call org.andy.Telephony.SetMobileData "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
+        ;;
+    roaming)
+        exec andy call org.andy.Telephony.SetDataRoaming "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
+        ;;
+    *)
+        exit 0
+        ;;
+esac

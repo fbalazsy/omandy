@@ -430,6 +430,12 @@ done
 sudo install -m 0755 "$SCRIPT_DIR/profile.sh" "$ROOTFS/etc/andy/profiles/omamobile/profile.sh"
 sudo install -m 0755 "$SCRIPT_DIR/screen-hook.sh" "$ROOTFS/etc/andy/profiles/omamobile/screen-hook.sh"
 sudo install -m 0755 "$SCRIPT_DIR/rootfs-sync.sh" "$ROOTFS/etc/andy/profiles/omamobile/rootfs-sync.sh"
+sudo install -m 0755 "$SCRIPT_DIR/patch_rootfs.py" "$ROOTFS/etc/andy/profiles/omamobile/patch_rootfs.py"
+sudo mkdir -p "$ROOTFS/etc/andy/profiles/omamobile/bin"
+for helper in "$SCRIPT_DIR"/bin/*; do
+    [[ -f "$helper" ]] || continue
+    sudo install -m 0755 "$helper" "$ROOTFS/etc/andy/profiles/omamobile/bin/$(basename "$helper")"
+done
 sudo install -m 0644 "$SCRIPT_DIR/omamobile_varlink.py" "$ROOTFS/etc/andy/profiles/omamobile/omamobile_varlink.py"
 sudo install -m 0755 "$SCRIPT_DIR/andy-omamobile-autoconfig.py" "$ROOTFS/etc/andy/profiles/omamobile/andy-omamobile-autoconfig.py"
 sudo install -m 0755 "$SCRIPT_DIR/andy-autorotate.py" "$ROOTFS/etc/andy/profiles/omamobile/andy-autorotate.py"

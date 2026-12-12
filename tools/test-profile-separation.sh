@@ -7,9 +7,32 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDY_DIR="${ANDY_REPO_DIR:-$REPO_ROOT/../andy}"
 
-# 1. Adapter shell scripts pass syntax checks
+# 1. Adapter shell scripts & runtime helpers pass syntax checks
 for sh in "$REPO_ROOT"/omamobile/*.sh; do
     bash -n "$sh"
+done
+for bin_script in "$REPO_ROOT"/omamobile/bin/*; do
+    [[ -f "$bin_script" ]] || continue
+    if [[ "$(head -n1 "$bin_script")" == "#!/bin/sh" ]]; then
+        sh -n "$bin_script"
+    else
+        bash -n "$bin_script"
+    fi
+done
+
+# 1b. Zero Python startup in UI/QuickSettings runtime helpers
+for helper in \
+    omarchy-audio-output-volume \
+    omamobile-gnss \
+    omamobile-fp-enroll \
+    powerprofilesctl \
+    omamobile-mobile-network \
+    rfkill; do
+    [[ -x "$REPO_ROOT/omamobile/bin/$helper" ]]
+    if grep -q "python3" "$REPO_ROOT/omamobile/bin/$helper"; then
+        echo "FAIL: unexpected python3 reference in omamobile/bin/$helper" >&2
+        exit 1
+    fi
 done
 
 TMP_HOME="$(mktemp -d)"
@@ -108,6 +131,10 @@ bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
 grep -q "firefox" "$SYN_ROOT/usr/bin/omarchy-launch-webapp"
 [[ -f "$SYN_ROOT/usr/share/omamobile/hypr/device.lua" ]]
 [[ ! -f "$SYN_ROOT/usr/share/omamobile/shell/bar-cutout.json" ]]
+for bin_script in "$REPO_ROOT"/omamobile/bin/*; do
+    [[ -f "$bin_script" ]] || continue
+    [[ -x "$SYN_ROOT/usr/local/bin/$(basename "$bin_script")" ]]
+done
 
 # 3b. Verify optional per-device preset (`ANDY_DEVICE=pong`) applies cleanly
 ANDY_DEVICE=pong bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"

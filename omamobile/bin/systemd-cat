@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# andy-systemd-cat-exec-v1
+if [[ -S /run/systemd/journal/stdout && -x /usr/bin/systemd-cat ]]; then
+    exec /usr/bin/systemd-cat "$@"
+fi
+tag="systemd-cat"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -t) tag="${2:-systemd-cat}"; shift 2 ;;
+        -t*) tag="${1#-t}"; shift ;;
+        --identifier=*) tag="${1#*=}"; shift ;;
+        --identifier) tag="${2:-systemd-cat}"; shift 2 ;;
+        -p|--priority|--stderr-priority) shift 2 ;;
+        -p*|--priority=*|--stderr-priority=*|--level-prefix=*) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+log_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/andy"
+mkdir -p "$log_dir" 2>/dev/null || log_dir="/tmp"
+if [[ $# -eq 0 ]]; then
+    exec cat >>"$log_dir/${tag}.log"
+fi
+exec "$@" >>"$log_dir/${tag}.log" 2>&1

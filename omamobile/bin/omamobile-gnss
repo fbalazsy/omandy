@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Back the QuickSettings Location (GPS) tile with `org.andy.Location` over Varlink.
+cmd="${1:-status}"
+sock="${ANDY_FRAMEWORK_SOCKET:-/run/andy/org.andy.Framework}"
+fallback='{"installed":false,"location":"off","running":"no"}'
+
+if [[ ! -S "$sock" ]]; then
+    printf '%s\n' "$fallback"
+    exit 0
+fi
+
+case "$cmd" in
+    on)
+        andy call org.andy.Location.SetEnabled '{"enabled":true}' >/dev/null 2>&1 || printf '%s\n' "$fallback"
+        ;;
+    off)
+        andy call org.andy.Location.SetEnabled '{"enabled":false}' >/dev/null 2>&1 || printf '%s\n' "$fallback"
+        ;;
+    toggle)
+        if raw=$(andy call org.andy.Location.GetState 2>/dev/null); then
+            next=$(printf '%s' "$raw" | jq -r 'if (.state.enabled == true) then "false" else "true" end' 2>/dev/null || echo "true")
+            andy call org.andy.Location.SetEnabled "{\"enabled\":$next}" >/dev/null 2>&1 || printf '%s\n' "$fallback"
+        else
+            printf '%s\n' "$fallback"
+        fi
+        ;;
+    *)
+        if raw=$(andy call org.andy.Location.GetState 2>/dev/null); then
+            printf '%s' "$raw" | jq -c '
+              (.state // {}) as $st |
+              ($st.available == true) as $avail |
+              ($st.enabled == true) as $on |
+              {
+                installed: $avail,
+                location: (if $on then "on" else "off" end),
+                running: (if ($avail and $on) then "yes" else "no" end)
+              }' 2>/dev/null || printf '%s\n' "$fallback"
+        else
+            printf '%s\n' "$fallback"
+        fi
+        ;;
+esac

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Focus or launch the target app for a notification (omamobile native, Linux, or Android).
+set -u
+APP="${1:-}"
+SUMMARY="${2:-}"
+[[ -n "$APP" ]] || exit 0
+
+app_lc="${APP,,}"
+app_clean="${APP% \[Android\]}"
+app_clean_lc="${app_clean,,}"
+
+launch_id() {
+    local id="$1"
+    if [[ -x /usr/bin/omamobile-launch ]]; then
+        exec /usr/bin/omamobile-launch app "$id"
+    fi
+    exec gtk-launch "$id"
+}
+
+# 1. Direct native telephony / core omamobile apps (exact upstream .desktop IDs)
+case "$app_clean_lc" in
+    phone|omaphone|org.omamobile.phone|calls|call)
+        launch_id "org.omamobile.Phone"
+        ;;
+    messages|omamessages|org.omamobile.messages|sms|omatel|omatel-agent)
+        launch_id "org.omamobile.Messages"
+        ;;
+    contacts|org.omamobile.contacts)
+        launch_id "org.omamobile.Contacts"
+        ;;
+    camera|omacam|org.omamobile.camera)
+        launch_id "omacam"
+        ;;
+    settings|omamobile-settings|org.omamobile.settings)
+        launch_id "org.omamobile.Settings"
+        ;;
+    "mozilla firefox"|firefox|org.mozilla.firefox)
+        app_clean="firefox"
+        app_clean_lc="firefox"
+        ;;
+esac
+
+# 2. If a matching window is already open in Hyprland, focus it immediately
+if command -v hyprctl >/dev/null 2>&1 && command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
+    if hyprctl clients 2>/dev/null | grep -qiF "$app_clean"; then
+        omarchy-hyprland-focus-app "$app_clean" && exit 0
+    fi
+fi
+
+# 3. Resolve a .desktop entry by exact ID, Name=, or StartupWMClass= and launch via omamobile-launch
+for dir in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications; do
+    [[ -d "$dir" ]] || continue
+    if [[ -f "$dir/$app_clean.desktop" ]]; then
+        launch_id "$app_clean"
+    fi
+    if [[ -f "$dir/$app_clean_lc.desktop" ]]; then
+        launch_id "$app_clean_lc"
+    fi
+    if [[ -f "$dir/andy-android-$app_clean.desktop" ]]; then
+        launch_id "andy-android-$app_clean"
+    fi
+done
+
+for dir in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications; do
+    [[ -d "$dir" ]] || continue
+    for f in "$dir"/*.desktop; do
+        [[ -f "$f" ]] || continue
+        name_line=$(grep -m1 '^Name=' "$f" 2>/dev/null | cut -d= -f2- || true)
+        wm_line=$(grep -m1 '^StartupWMClass=' "$f" 2>/dev/null | cut -d= -f2- || true)
+        if [[ "${name_line,,}" == "$app_clean_lc" || "${name_line,,}" == "$app_lc" || "${wm_line,,}" == "$app_clean_lc" ]]; then
+            base="$(basename "$f" .desktop)"
+            launch_id "$base"
+        fi
+    done
+done
+
+# 4. Last resort: omarchy-hyprland-focus-app
+if command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
+    exec omarchy-hyprland-focus-app "$app_clean"
+fi

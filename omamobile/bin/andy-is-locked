@@ -1,0 +1,3 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+omarchy-shell lock isLocked 2>/dev/null || echo false

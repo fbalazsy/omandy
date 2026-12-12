@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Mobile Network tile & settings page adapter backed by `org.andy.Telephony` over Varlink.
+set -euo pipefail
+sock="${ANDY_FRAMEWORK_SOCKET:-/run/andy/org.andy.Framework}"
+bool() { [[ "${1:-on}" == "off" || "${1:-on}" == "0" || "${1:-on}" == "false" ]] && echo false || echo true; }
+
+cmd="${1:-status}"
+case "$cmd" in
+    data)
+        [[ -S "$sock" ]] || exit 1
+        exec andy call org.andy.Telephony.SetMobileData "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
+        ;;
+    roaming)
+        [[ -S "$sock" ]] || exit 1
+        exec andy call org.andy.Telephony.SetDataRoaming "{\"enabled\":$(bool "${2:-on}")}" >/dev/null
+        ;;
+    modem)
+        [[ -S "$sock" ]] || exit 1
+        # On andy, the cellular modem runs on stock Android RIL; toggling maps to airplane mode inverse.
+        if [[ "$(bool "${2:-on}")" == "false" ]]; then
+            exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":true}' >/dev/null
+        else
+            exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":false}' >/dev/null
+        fi
+        ;;
+    apn|attach-apn)
+        exit 0
+        ;;
+    status|*)
+        raw='{}'
+        if [[ -S "$sock" ]]; then
+            raw=$(andy call org.andy.Telephony.GetState 2>/dev/null || printf '{}')
+            [[ -n "$raw" ]] || raw='{}'
+        fi
+        printf '%s' "$raw" | jq -c '
+          (.state // {}) as $m |
+          ($m.present == true) as $present |
+          ($m.simReady == true) as $sim_ready |
+          (($m.registration // "unknown") | tostring | if . == "" then "unknown" else . end) as $reg_state |
+          ($reg_state == "home" or $reg_state == "roaming") as $registered |
+          ($reg_state == "roaming") as $roam_now |
+          ($m.mobileData == true) as $data_en |
+          (if $m.dataRoaming == null then true else ($m.dataRoaming != false) end) as $roam_allow |
+          ($m.airplaneMode == true) as $airplane |
+          (($m.operatorName // "") | tostring) as $op |
+          (($m.accessTechnology // "") | tostring) as $tech |
+          (($m.signalQuality // 0) | floor) as $sig |
+          (if $roam_now then "roaming"
+           elif $registered then "home"
+           elif $airplane then "not-registered"
+           else "searching" end) as $reg |
+          (if $sim_ready then "ready"
+           elif (($m | length) > 0 and ($present | not)) then "absent"
+           else "unknown" end) as $sim_state |
+          {
+            installed: true,
+            running: ($airplane | not),
+            stage: "running",
+            carrier: $op,
+            tech: $tech,
+            registration: $reg,
+            signal: (if $registered then $sig else -1 end),
+            sim: {state: $sim_state, pin_lock: "off"},
+            data: {available: true, enabled: $data_en, up: ($data_en and $registered)},
+            roaming: {allowed: $roam_allow, now: $roam_now},
+            apn: {in_use: "carrier-default", source: "carrier-database", configured: "auto", attach_source: "same"},
+            modem: {
+              available: true,
+              enabled: ($airplane | not),
+              running: ($airplane | not),
+              started: true,
+              provisioned: true,
+              restart_needed: false,
+              sleep_blocked: false
+            }
+          }'
+        ;;
+esac

@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# andy-autorotate-rust-v1: event-driven orientation daemon via `andy orient-daemon`
+if [ $# -eq 0 ] && command -v andy >/dev/null 2>&1; then
+    state_dir="${XDG_STATE_HOME:-$HOME/.local/state}"
+    rdir="${XDG_RUNTIME_DIR:-/tmp}"
+    sock=""
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        sock="$rdir/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+    fi
+    if [ -n "$sock" ]; then
+        exec andy orient-daemon \
+            --lock-file "$state_dir/omamobile/rotation-lock" \
+            --hint-dir "$rdir/andy-orient" \
+            --window-socket "$sock" \
+            --set-cmd /usr/local/bin/andy-apply-transform \
+            --is-locked-cmd /usr/local/bin/andy-is-locked
+    else
+        exec andy orient-daemon \
+            --lock-file "$state_dir/omamobile/rotation-lock" \
+            --hint-dir "$rdir/andy-orient" \
+            --set-cmd /usr/local/bin/andy-apply-transform \
+            --is-locked-cmd /usr/local/bin/andy-is-locked
+    fi
+fi
+exec /usr/local/bin/andy-autorotate.py "$@"

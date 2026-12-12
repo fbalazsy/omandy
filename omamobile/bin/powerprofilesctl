@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Bridge `powerprofilesctl` to Android Battery Saver (`org.andy.Power`) over Varlink.
+sock="${ANDY_FRAMEWORK_SOCKET:-/run/andy/org.andy.Framework}"
+[[ -S "$sock" ]] || exit 1
+
+cmd="${1:-get}"
+case "$cmd" in
+    set)
+        [[ $# -ge 2 ]] || exit 1
+        enabled="false"
+        [[ "$2" == "power-saver" ]] && enabled="true"
+        andy call org.andy.Power.SetPowerSave "{\"enabled\":$enabled}" >/dev/null 2>&1 || exit 1
+        ;;
+    list)
+        raw=$(andy call org.andy.Power.GetPowerSave 2>/dev/null) || exit 1
+        cur=$(printf '%s' "$raw" | jq -r 'if .enabled == true then "power-saver" else "balanced" end' 2>/dev/null) || exit 1
+        if [[ "$cur" == "power-saver" ]]; then
+            printf '  balanced:\n    CpuDriver: android\n* power-saver:\n    CpuDriver: android\n'
+        else
+            printf '* balanced:\n    CpuDriver: android\n  power-saver:\n    CpuDriver: android\n'
+        fi
+        ;;
+    get|*)
+        raw=$(andy call org.andy.Power.GetPowerSave 2>/dev/null) || exit 1
+        printf '%s' "$raw" | jq -r 'if .enabled == true then "power-saver" else "balanced" end' 2>/dev/null || exit 1
+        ;;
+esac

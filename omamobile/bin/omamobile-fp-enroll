@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Report Android biometric enrollment count in `omamobile-fp-enroll` JSON format via `org.andy.Auth`.
+sock="${ANDY_FRAMEWORK_SOCKET:-/run/andy/org.andy.Framework}"
+[[ -S "$sock" ]] || exit 1
+
+raw=$(andy call org.andy.Auth.GetBiometrics 2>/dev/null) || exit 1
+out=$(printf '%s' "$raw" | jq -ce '
+  (.biometrics // {}) as $bio |
+  if ($bio.available == true) then
+    (($bio.enrolled // 0) | floor | if . < 0 then 0 else . end) as $n |
+    {event: "fingers", fingers: [range(1; $n + 1) | "finger-\(.)"]}
+  else
+    empty
+  end
+' 2>/dev/null) || exit 1
+
+[[ -n "$out" ]] || exit 1
+printf '%s\n' "$out"
