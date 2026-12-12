@@ -104,6 +104,7 @@ PKGS=(
     fakeroot-tcp
     sudo
     openssh
+    tailscale
     git
     python
     python-gobject

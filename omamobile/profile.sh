@@ -83,4 +83,45 @@ exec /usr/share/omarchy/bin/omarchy-brightness-display "$@"
 BRIGHT_EOF
         chmod 0755 "$HOME/.local/bin/omarchy-brightness-display"
     fi
+
+    # Permanent userspace Tailscale daemon (zero root/VPN-app prompt; survives every reboot).
+    if command -v tailscaled >/dev/null 2>&1; then
+        _ts_state="$HOME/.local/state/tailscale"
+        _ts_sock="${XDG_RUNTIME_DIR:-/tmp}/tailscaled.sock"
+        mkdir -p "$_ts_state" "$HOME/.local/bin" 2>/dev/null || true
+        if [[ ! -x "$HOME/.local/bin/tailscale" ]] && command -v /usr/bin/tailscale >/dev/null 2>&1; then
+            cat > "$HOME/.local/bin/tailscale" <<'TS_SHIM_EOF'
+#!/usr/bin/env bash
+exec /usr/bin/tailscale --socket="${XDG_RUNTIME_DIR:-/tmp}/tailscaled.sock" "$@"
+TS_SHIM_EOF
+            chmod 0755 "$HOME/.local/bin/tailscale"
+        fi
+        if [[ ! -S "$_ts_sock" ]]; then
+            if declare -F supervise_bg >/dev/null 2>&1; then
+                supervise_bg tailscaled \
+                    --tun=userspace-networking \
+                    --statedir="$_ts_state" \
+                    --socket="$_ts_sock" \
+                    --port=0
+            else
+                tailscaled \
+                    --tun=userspace-networking \
+                    --statedir="$_ts_state" \
+                    --socket="$_ts_sock" \
+                    --port=0 >/dev/null 2>&1 &
+            fi
+        fi
+    fi
+
+    # Permanent Breezeway continuity Varlink daemon (connects seamlessly over Tailscale SSH).
+    if command -v breezeway >/dev/null 2>&1; then
+        _bw_sock="${XDG_RUNTIME_DIR:-/tmp}/breezeway/org.breezeway.Peer"
+        if [[ ! -S "$_bw_sock" ]]; then
+            if declare -F supervise_bg >/dev/null 2>&1; then
+                supervise_bg breezeway daemon
+            else
+                breezeway daemon >/dev/null 2>&1 &
+            fi
+        fi
+    fi
 fi
