@@ -84,43 +84,50 @@ BRIGHT_EOF
         chmod 0755 "$HOME/.local/bin/omarchy-brightness-display"
     fi
 
-    # Permanent userspace Tailscale daemon (zero root/VPN-app prompt; survives every reboot).
+    # Opt-in userspace Tailscale daemon (zero root/VPN-app prompt; runs on boot only after
+    # the user opts in via `tailscale up` -> tailscaled.state or ~/.config/omamobile/tailscale.enabled).
     if command -v tailscaled >/dev/null 2>&1; then
         _ts_state="$HOME/.local/state/tailscale"
         _ts_sock="${XDG_RUNTIME_DIR:-/tmp}/tailscaled.sock"
-        mkdir -p "$_ts_state" "$HOME/.local/bin" 2>/dev/null || true
         if [[ ! -x "$HOME/.local/bin/tailscale" ]] && command -v /usr/bin/tailscale >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin" 2>/dev/null || true
             cat > "$HOME/.local/bin/tailscale" <<'TS_SHIM_EOF'
 #!/usr/bin/env bash
 exec /usr/bin/tailscale --socket="${XDG_RUNTIME_DIR:-/tmp}/tailscaled.sock" "$@"
 TS_SHIM_EOF
             chmod 0755 "$HOME/.local/bin/tailscale"
         fi
-        if [[ ! -S "$_ts_sock" ]]; then
-            if declare -F supervise_bg >/dev/null 2>&1; then
-                supervise_bg tailscaled \
-                    --tun=userspace-networking \
-                    --statedir="$_ts_state" \
-                    --socket="$_ts_sock" \
-                    --port=0
-            else
-                tailscaled \
-                    --tun=userspace-networking \
-                    --statedir="$_ts_state" \
-                    --socket="$_ts_sock" \
-                    --port=0 >/dev/null 2>&1 &
+        if [[ -f "$_ts_state/tailscaled.state" || -f "$HOME/.config/omamobile/tailscale.enabled" || "${ANDY_TAILSCALE:-0}" == "1" ]]; then
+            mkdir -p "$_ts_state" 2>/dev/null || true
+            if [[ ! -S "$_ts_sock" ]]; then
+                if declare -F supervise_bg >/dev/null 2>&1; then
+                    supervise_bg tailscaled \
+                        --tun=userspace-networking \
+                        --statedir="$_ts_state" \
+                        --socket="$_ts_sock" \
+                        --port=0
+                else
+                    tailscaled \
+                        --tun=userspace-networking \
+                        --statedir="$_ts_state" \
+                        --socket="$_ts_sock" \
+                        --port=0 >/dev/null 2>&1 &
+                fi
             fi
         fi
     fi
 
-    # Permanent Breezeway continuity Varlink daemon (connects seamlessly over Tailscale SSH).
+    # Opt-in Breezeway continuity Varlink daemon (runs on boot only when ~/.config/breezeway/config.toml
+    # or ~/.config/breezeway/enabled exists, or ANDY_BREEZEWAY=1).
     if command -v breezeway >/dev/null 2>&1; then
-        _bw_sock="${XDG_RUNTIME_DIR:-/tmp}/breezeway/org.breezeway.Peer"
-        if [[ ! -S "$_bw_sock" ]]; then
-            if declare -F supervise_bg >/dev/null 2>&1; then
-                supervise_bg breezeway daemon
-            else
-                breezeway daemon >/dev/null 2>&1 &
+        if [[ -f "$HOME/.config/breezeway/config.toml" || -f "$HOME/.config/breezeway/enabled" || "${ANDY_BREEZEWAY:-0}" == "1" ]]; then
+            _bw_sock="${XDG_RUNTIME_DIR:-/tmp}/breezeway/org.breezeway.Peer"
+            if [[ ! -S "$_bw_sock" ]]; then
+                if declare -F supervise_bg >/dev/null 2>&1; then
+                    supervise_bg breezeway daemon
+                else
+                    breezeway daemon >/dev/null 2>&1 &
+                fi
             fi
         fi
     fi
