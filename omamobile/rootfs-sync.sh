@@ -31,7 +31,9 @@ SYNC_STAMP_FILE="$ROOTFS/var/lib/andy/.rootfs-sync.stamp"
 SYNC_STAMP_VAL=""
 if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
     SYNC_STAMP_VAL=$(
-        printf 'uid=%s gid=%s dev=%s\n' "$TARGET_UID" "$TARGET_GID" "${ANDY_DEVICE:-}"
+        printf 'uid=%s gid=%s dev=%s mode=%s inset=%s\n' \
+            "$TARGET_UID" "$TARGET_GID" "${ANDY_DEVICE:-}" \
+            "${ANDY_DISPLAY_MODE:-}" "${ANDY_BOTTOM_CORNER_INSET:-0}"
         for f in \
             "$PROFILE_DIR/rootfs-sync.sh" \
             "$PROFILE_DIR/patch_rootfs.py" \
@@ -44,6 +46,9 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             "$PROFILE_DIR/screen-hook.sh" \
             "$PROFILE_DIR/shell.toml" \
             "$PROFILE_DIR/bar-cutout.json" \
+            ${DEVICE_DIR:+"$DEVICE_DIR/display.conf"} \
+            ${DEVICE_DIR:+"$DEVICE_DIR/display.lua"} \
+            ${DEVICE_DIR:+"$DEVICE_DIR/lenses.toml"} \
             /system_ext/etc/andy/libandy_kgsl_egl.so \
             /system_ext/etc/andy/andy_drv_video.so \
             /system_ext/bin/andy \

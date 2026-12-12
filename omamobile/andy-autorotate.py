@@ -248,7 +248,13 @@ def run_daemon(args):
             self.was_screen_locked = False
             self.hypr_sock = None
             self.hypr_buf = b""
+            self.dbus_proc = None
+            self.dbus_buf = b""
+            self.ino_proc = None
+            self.ino_buf = b""
             self.next_hypr_retry = 0.0
+            self.next_dbus_retry = 0.0
+            self.next_ino_retry = 0.0
             self.next_lock_check = 0.0
             self.procs = []
 
@@ -359,7 +365,33 @@ def run_daemon(args):
             self._update_sensor_claim()
             self._reconcile()
 
+        def _close_dbus_proc(self):
+            p = self.dbus_proc
+            self.dbus_proc = None
+            if p is None:
+                return
+            if p.stdout is not None:
+                try:
+                    self.sel.unregister(p.stdout.fileno())
+                except Exception:
+                    pass
+                try:
+                    p.stdout.close()
+                except OSError:
+                    pass
+            try:
+                p.terminate()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=0.5)
+            except Exception:
+                pass
+            if p in self.procs:
+                self.procs.remove(p)
+
         def _start_dbus_monitor(self):
+            self._close_dbus_proc()
             try:
                 p = subprocess.Popen(
                     [
@@ -376,19 +408,28 @@ def run_daemon(args):
                 os.set_blocking(p.stdout.fileno(), False)
                 self.dbus_proc = p
                 self.dbus_buf = b""
+                self.next_dbus_retry = 0.0
                 self.procs.append(p)
                 self.sel.register(p.stdout.fileno(), selectors.EVENT_READ, self._on_dbus_readable)
             except OSError as e:
                 log(f"dbus-monitor failed: {e}")
+                self.next_dbus_retry = time.monotonic() + 2.0
 
         def _on_dbus_readable(self):
+            if self.dbus_proc is None or self.dbus_proc.stdout is None:
+                return
             try:
                 chunk = os.read(self.dbus_proc.stdout.fileno(), 4096)
             except BlockingIOError:
                 return
             except OSError:
+                self._close_dbus_proc()
+                self.next_dbus_retry = time.monotonic() + 2.0
                 return
             if not chunk:
+                log("dbus-monitor EOF; scheduling respawn")
+                self._close_dbus_proc()
+                self.next_dbus_retry = time.monotonic() + 2.0
                 return
             self.dbus_buf += chunk
             need_sensor = False
@@ -416,7 +457,33 @@ def run_daemon(args):
             if need_sensor or need_display:
                 self._reconcile()
 
+        def _close_ino_proc(self):
+            p = self.ino_proc
+            self.ino_proc = None
+            if p is None:
+                return
+            if p.stdout is not None:
+                try:
+                    self.sel.unregister(p.stdout.fileno())
+                except Exception:
+                    pass
+                try:
+                    p.stdout.close()
+                except OSError:
+                    pass
+            try:
+                p.terminate()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=0.5)
+            except Exception:
+                pass
+            if p in self.procs:
+                self.procs.remove(p)
+
         def _start_inotify_monitor(self):
+            self._close_ino_proc()
             lock_dir = os.path.dirname(lock_file_path())
             hdir = orient_hint_dir()
             try:
@@ -434,19 +501,28 @@ def run_daemon(args):
                 os.set_blocking(p.stdout.fileno(), False)
                 self.ino_proc = p
                 self.ino_buf = b""
+                self.next_ino_retry = 0.0
                 self.procs.append(p)
                 self.sel.register(p.stdout.fileno(), selectors.EVENT_READ, self._on_inotify_readable)
             except OSError as e:
                 log(f"inotifywait failed: {e}")
+                self.next_ino_retry = time.monotonic() + 2.0
 
         def _on_inotify_readable(self):
+            if self.ino_proc is None or self.ino_proc.stdout is None:
+                return
             try:
                 chunk = os.read(self.ino_proc.stdout.fileno(), 4096)
             except BlockingIOError:
                 return
             except OSError:
+                self._close_ino_proc()
+                self.next_ino_retry = time.monotonic() + 2.0
                 return
             if not chunk:
+                log("inotifywait EOF; scheduling respawn")
+                self._close_ino_proc()
+                self.next_ino_retry = time.monotonic() + 2.0
                 return
             self.ino_buf += chunk
             lock_changed = False
@@ -533,6 +609,7 @@ def run_daemon(args):
 
         def _reconcile(self):
             locked_screen = shell_locked(args.dry_run)
+            self.was_screen_locked = locked_screen
             hint = self._active_hint()
             target = resolve_target_transform(
                 screen_locked=locked_screen,
@@ -546,9 +623,9 @@ def run_daemon(args):
                 if apply_transform(target, args.monitor, args.dry_run):
                     self.current_transform = target
                     self._sync_surface_transform(target)
-            if self.current_transform != 0 and self.next_lock_check == 0.0:
+            if (self.current_transform != 0 or self.was_screen_locked) and self.next_lock_check == 0.0:
                 self.next_lock_check = time.monotonic() + 2.0
-            elif self.current_transform == 0:
+            elif self.current_transform == 0 and not self.was_screen_locked:
                 self.next_lock_check = 0.0
 
         def run(self):
@@ -556,12 +633,15 @@ def run_daemon(args):
                 while not stop_requested[0]:
                     now = time.monotonic()
                     timeout = None
-                    if self.next_hypr_retry > 0.0:
-                        t = max(0.05, self.next_hypr_retry - now)
-                        timeout = t if timeout is None else min(timeout, t)
-                    if self.next_lock_check > 0.0:
-                        t = max(0.05, self.next_lock_check - now)
-                        timeout = t if timeout is None else min(timeout, t)
+                    for deadline in (
+                        self.next_hypr_retry,
+                        self.next_dbus_retry,
+                        self.next_ino_retry,
+                        self.next_lock_check,
+                    ):
+                        if deadline > 0.0:
+                            t = max(0.05, deadline - now)
+                            timeout = t if timeout is None else min(timeout, t)
                     try:
                         events = self.sel.select(timeout=timeout)
                     except InterruptedError:
@@ -573,6 +653,14 @@ def run_daemon(args):
                         self.next_hypr_retry = 0.0
                         if self.hypr_sock is None:
                             self._connect_hypr_socket2()
+                    if self.next_dbus_retry > 0.0 and now >= self.next_dbus_retry:
+                        self.next_dbus_retry = 0.0
+                        if self.dbus_proc is None:
+                            self._start_dbus_monitor()
+                    if self.next_ino_retry > 0.0 and now >= self.next_ino_retry:
+                        self.next_ino_retry = 0.0
+                        if self.ino_proc is None:
+                            self._start_inotify_monitor()
                     if self.next_lock_check > 0.0 and now >= self.next_lock_check:
                         self.next_lock_check = 0.0
                         locked_screen = shell_locked(args.dry_run)
@@ -583,7 +671,9 @@ def run_daemon(args):
                         self._reconcile()
             finally:
                 self._close_hypr_sock()
-                for p in self.procs:
+                self._close_dbus_proc()
+                self._close_ino_proc()
+                for p in list(self.procs):
                     try:
                         p.terminate()
                     except OSError:

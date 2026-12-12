@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import configparser
 import glob
+import io
 import json
 import os
 import pathlib
@@ -51,9 +52,23 @@ def _is_regular_file(path: pathlib.Path) -> bool:
 
 def _write_file(path: pathlib.Path, text: str, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    if mode is not None:
-        os.chmod(path, mode)
+    if mode is None and path.is_file():
+        try:
+            mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            mode = None
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def patch_monitors_lua(rootfs: pathlib.Path, uid: int, gid: int, display_mode: str = "") -> bool:
@@ -68,7 +83,7 @@ def patch_monitors_lua(rootfs: pathlib.Path, uid: int, gid: int, display_mode: s
     text = text.replace('output = ""', 'output = "WAYLAND-1"')
     changed = text != orig
     if changed:
-        mon_lua.write_text(text, encoding="utf-8")
+        _write_file(mon_lua, text)
     _chown(mon_lua, uid, gid)
     return changed
 
@@ -82,7 +97,7 @@ def purge_chromium_notifications(rootfs: pathlib.Path, uid: int, gid: int) -> bo
         if p.is_file():
             try:
                 if "Chromium-based browser" in p.read_text(encoding="utf-8", errors="ignore"):
-                    p.write_text("[]\n", encoding="utf-8")
+                    _write_file(p, "[]\n")
                     _chown(p, uid, gid)
                     changed = True
             except OSError:
@@ -109,10 +124,7 @@ def patch_dpms_guards(rootfs: pathlib.Path) -> bool:
         t = bright_bin.read_text(encoding="utf-8")
         needle = 'if [[ $step == "off" ]]; then\n'
         if "ANDY_RUNTIME_DIR" not in t and needle in t:
-            bright_bin.write_text(
-                t.replace(needle, needle + '  [[ -n "${ANDY_RUNTIME_DIR:-}" ]] && exit 0\n', 1),
-                encoding="utf-8",
-            )
+            _write_file(bright_bin, t.replace(needle, needle + '  [[ -n "${ANDY_RUNTIME_DIR:-}" ]] && exit 0\n', 1))
             os.chmod(bright_bin, 0o755)
             changed = True
 
@@ -127,7 +139,7 @@ def patch_dpms_guards(rootfs: pathlib.Path) -> bool:
                 flags=re.M,
             )
             if new_t != t:
-                lock_svc.write_text(new_t, encoding="utf-8")
+                _write_file(lock_svc, new_t)
                 os.chmod(lock_svc, 0o644)
                 changed = True
     return changed
@@ -144,7 +156,7 @@ def patch_idle_and_shell_qml(rootfs: pathlib.Path) -> bool:
                 "onFirstIdleTimeoutSecondsChanged: { idleRearming = true; idleRearmTimer.restart() }",
                 "onFirstIdleTimeoutSecondsChanged: {}",
             )
-            idle_svc.write_text(new_t, encoding="utf-8")
+            _write_file(idle_svc, new_t)
             os.chmod(idle_svc, 0o644)
             changed = True
 
@@ -162,7 +174,7 @@ def patch_idle_and_shell_qml(rootfs: pathlib.Path) -> bool:
             flags=re.M,
         )
         if new_t != t:
-            shell_qml.write_text(new_t, encoding="utf-8")
+            _write_file(shell_qml, new_t)
             os.chmod(shell_qml, 0o644)
             changed = True
     return changed
@@ -228,7 +240,7 @@ def patch_border_sdf(rootfs: pathlib.Path) -> bool:
             except (OSError, UnicodeDecodeError):
                 continue
             if "Shape.CurveRenderer" in t:
-                qf.write_text(t.replace("Shape.CurveRenderer", "Shape.GeometryRenderer"), encoding="utf-8")
+                _write_file(qf, t.replace("Shape.CurveRenderer", "Shape.GeometryRenderer"))
                 _clear_qml_cache(rootfs)
                 changed = True
     return changed
@@ -290,7 +302,7 @@ def patch_shell_json(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
         modified = True
 
     if modified:
-        shell_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        _write_file(shell_json, json.dumps(data, indent=2) + "\n")
         _chown(shell_json, uid, gid)
     return modified
 
@@ -334,7 +346,7 @@ def patch_lock_view_and_glance(rootfs: pathlib.Path) -> bool:
         t = re.sub(r"^ *layer\.textureSize: Qt\.size\(.*\n?", "", t, flags=re.M)
         t = t.replace("blurMax: 48", "blurMax: 64")
         if t != orig:
-            lock_view.write_text(t, encoding="utf-8")
+            _write_file(lock_view, t)
             os.chmod(lock_view, 0o644)
             changed = True
 
@@ -361,7 +373,7 @@ def patch_lock_view_and_glance(rootfs: pathlib.Path) -> bool:
                 col_start = t.rfind("Column {", 0, idx)
                 if col_start > 0:
                     line_start = t.rfind("\n", 0, col_start) + 1
-                    lock_glance.write_text(t[:line_start] + scrim + t[line_start:], encoding="utf-8")
+                    _write_file(lock_glance, t[:line_start] + scrim + t[line_start:])
                     _clear_qml_cache(rootfs)
                     os.chmod(lock_glance, 0o644)
                     changed = True
@@ -382,8 +394,9 @@ def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
         cp.add_section("Default Applications")
     cp.set("Default Applications", "x-scheme-handler/tel", "org.omamobile.Phone.desktop")
     cp.set("Default Applications", "x-scheme-handler/sms", "org.omamobile.Messages.desktop")
-    with mimeapps.open("w", encoding="utf-8") as f:
-        cp.write(f, space_around_delimiters=False)
+    buf = io.StringIO()
+    cp.write(buf, space_around_delimiters=False)
+    _write_file(mimeapps, buf.getvalue())
     _chown(mimeapps, uid, gid)
     return True
 
@@ -416,7 +429,7 @@ def patch_notifications_service(rootfs: pathlib.Path) -> bool:
     )
     if anchor not in t:
         return False
-    notif_svc.write_text(t.replace(anchor, add, 1), encoding="utf-8")
+    _write_file(notif_svc, t.replace(anchor, add, 1))
     _clear_qml_cache(rootfs)
     os.chmod(notif_svc, 0o644)
     return True
@@ -457,19 +470,16 @@ def patch_lock_notification_routing(rootfs: pathlib.Path) -> bool:
     )
     old_js_orig = "      file: NotificationLogic.popupFileName(e)\n    })"
     if old_js_v1 in t_js:
-        p_js.write_text(t_js.replace(old_js_v1, new_fields, 1), encoding="utf-8")
+        _write_file(p_js, t_js.replace(old_js_v1, new_fields, 1))
     elif old_js_orig in t_js:
-        p_js.write_text(t_js.replace(old_js_orig, new_fields, 1), encoding="utf-8")
+        _write_file(p_js, t_js.replace(old_js_orig, new_fields, 1))
 
     # 2) LockView.qml
     t_lv = p_lv.read_text(encoding="utf-8")
     if "signal pendingNotifRequested" not in t_lv:
         anchor_lv = "  signal wakeRequested()"
         if anchor_lv in t_lv:
-            p_lv.write_text(
-                t_lv.replace(anchor_lv, anchor_lv + "\n  signal pendingNotifRequested(var argv)", 1),
-                encoding="utf-8",
-            )
+            _write_file(p_lv, t_lv.replace(anchor_lv, anchor_lv + "\n  signal pendingNotifRequested(var argv)", 1))
 
     # 3) LockGlance.qml
     t_lg = t_lg_init
@@ -569,7 +579,7 @@ def patch_lock_notification_routing(rootfs: pathlib.Path) -> bool:
         if t_lg.rstrip().endswith("}"):
             idx = t_lg.rfind("}")
             t_lg = t_lg[:idx] + edge_back_qml + "}\n"
-    p_lg.write_text(t_lg, encoding="utf-8")
+    _write_file(p_lg, t_lg)
 
     # 4) Service.qml
     t_sv = t_sv_init
@@ -644,7 +654,7 @@ def patch_lock_notification_routing(rootfs: pathlib.Path) -> bool:
             t_sv = t_sv.replace(old_dispatch_v1, dispatch_v3, 1)
         elif old_dispatch_orig in t_sv:
             t_sv = t_sv.replace(old_dispatch_orig, dispatch_v3, 1)
-        p_sv.write_text(t_sv, encoding="utf-8")
+        _write_file(p_sv, t_sv)
 
     _clear_qml_cache(rootfs)
     for p in (p_js, p_lg, p_lv, p_sv):
@@ -713,7 +723,7 @@ def patch_launcher_qml(rootfs: pathlib.Path, bottom_inset: int = 0) -> bool:
             if old1 in t and old2 in t:
                 t = t.replace(old1, new1, 1).replace(old2, new2, 1)
         if t != orig:
-            lp.write_text(t, encoding="utf-8")
+            _write_file(lp, t)
             _clear_qml_cache(rootfs)
             changed = True
     return changed
@@ -728,7 +738,7 @@ def patch_switcher_live_false(rootfs: pathlib.Path) -> bool:
             continue
         t = swp.read_text(encoding="utf-8")
         if "live: true" in t:
-            swp.write_text(t.replace("live: true", "live: false"), encoding="utf-8")
+            _write_file(swp, t.replace("live: true", "live: false"))
             _clear_qml_cache(rootfs)
             changed = True
     return changed
@@ -759,7 +769,7 @@ def patch_toast_qml(rootfs: pathlib.Path) -> bool:
         1,
     )
     if t != orig:
-        toast_qml.write_text(t, encoding="utf-8")
+        _write_file(toast_qml, t)
         _clear_qml_cache(rootfs)
         return True
     return False
@@ -1010,7 +1020,7 @@ def patch_inproc_ipc(rootfs: pathlib.Path) -> bool:
             )
 
         if t != orig:
-            qp.write_text("// andy-ipc-inproc-v15\n" + t, encoding="utf-8")
+            _write_file(qp, "// andy-ipc-inproc-v15\n" + t)
             _clear_qml_cache(rootfs)
             changed = True
     return changed
@@ -1227,7 +1237,7 @@ def patch_lightweight_watchers(rootfs: pathlib.Path) -> bool:
     if localsearch.is_file():
         t = localsearch.read_text(encoding="utf-8", errors="ignore")
         if not re.search(r"^Hidden=true$", t, flags=re.M):
-            localsearch.write_text(t + "\nHidden=true\n", encoding="utf-8")
+            _write_file(localsearch, t + "\nHidden=true\n")
             changed = True
 
     cell_watch = rootfs / "usr/bin/omamobile-cell-watch"
@@ -1262,7 +1272,7 @@ def patch_lazy_manifests(rootfs: pathlib.Path) -> bool:
             t = mf.read_text(encoding="utf-8")
             new_t = re.sub(r'"keepLoaded":[ \t]*true', '"keepLoaded": false', t)
             if new_t != t:
-                mf.write_text(new_t, encoding="utf-8")
+                _write_file(mf, new_t)
                 changed = True
     return changed
 
@@ -1319,7 +1329,7 @@ def patch_resize_flush(rootfs: pathlib.Path) -> bool:
                     )
                     t = t.replace(ns, snippet, 1)
         if t != orig:
-            qp.write_text(t, encoding="utf-8")
+            _write_file(qp, t)
             _clear_qml_cache(rootfs)
             changed = True
     return changed
@@ -1680,7 +1690,7 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
                 t = t.replace(old_slider, new_slider, 1)
 
         if t != orig:
-            qsp.write_text(t, encoding="utf-8")
+            _write_file(qsp, t)
             _clear_qml_cache(rootfs)
             changed = True
     return changed
@@ -1774,7 +1784,7 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
                     end = i + 1
                     break
         if end > start:
-            sp.write_text(t[:start] + replacement + t[end:], encoding="utf-8")
+            _write_file(sp, t[:start] + replacement + t[end:])
             _clear_qml_cache(rootfs)
             changed = True
     return changed
@@ -1831,11 +1841,11 @@ elif have omamobile-sit && [ -r "$state" ] && have python3; then'''
         if "andy-tile-state-jq-v1" in t:
             continue
         if legacy_py_block in t:
-            ts.write_text(t.replace(legacy_py_block, inject_jq, 1), encoding="utf-8")
+            _write_file(ts, t.replace(legacy_py_block, inject_jq, 1))
             os.chmod(ts, 0o755)
             changed = True
         elif needle_upstream in t:
-            ts.write_text(t.replace(needle_upstream, inject_jq, 1), encoding="utf-8")
+            _write_file(ts, t.replace(needle_upstream, inject_jq, 1))
             os.chmod(ts, 0o755)
             changed = True
 
@@ -1848,13 +1858,10 @@ elif have omamobile-sit && [ -r "$state" ] && have python3; then'''
             continue
         t = tm.read_text(encoding="utf-8")
         if '"mobile-data", "hotspot"' not in t and '"mobile-data", "rotation-lock", "airplane", "location",' in t:
-            tm.write_text(
-                t.replace(
+            _write_file(tm, t.replace(
                     '"mobile-data", "rotation-lock", "airplane", "location",',
                     '"mobile-data", "hotspot", "airplane", "location",',
-                ),
-                encoding="utf-8",
-            )
+                ))
             changed = True
     return changed
 
@@ -1936,7 +1943,7 @@ def patch_squeekboard(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
             for old, new in repls:
                 new_t = new_t.replace(old, new)
             if new_t != t:
-                yf.write_text(new_t, encoding="utf-8")
+                _write_file(yf, new_t)
                 changed = True
 
     home = rootfs / "home/andy"
@@ -2046,7 +2053,7 @@ def patch_theme_switching(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
     onFileChanged: root.reloadCurrentTheme()
   }
 """
-                color_qml.write_text(t[:idx] + snippet + t[idx:], encoding="utf-8")
+                _write_file(color_qml, t[:idx] + snippet + t[idx:])
                 _clear_qml_cache(rootfs)
                 changed = True
 
@@ -2096,7 +2103,7 @@ def patch_theme_switching(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
             kept = [ln for ln in lines if mark not in ln]
             new_lines = [line] + kept
             if new_lines != lines:
-                gtk_css.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                _write_file(gtk_css, "\n".join(new_lines) + "\n")
 
         for d in (home / ".config/omarchy/hooks", gtk_dir, state_dir):
             _chown_recursive(d, uid, gid)
@@ -2167,7 +2174,7 @@ def _inject_after_shebang(path: pathlib.Path, marker: str, snippet: str) -> bool
     else:
         head = ""
         rest = ""
-    path.write_text(head + snippet + rest, encoding="utf-8")
+    _write_file(path, head + snippet + rest)
     os.chmod(path, 0o755)
     return True
 
@@ -2203,7 +2210,7 @@ def patch_firefox_and_launchers(rootfs: pathlib.Path) -> bool:
     if _is_regular_file(uuctl):
         t = uuctl.read_text(encoding="utf-8", errors="ignore")
         if not re.search(r"^NoDisplay=", t, flags=re.M):
-            uuctl.write_text(t + "NoDisplay=true\n", encoding="utf-8")
+            _write_file(uuctl, t + "NoDisplay=true\n")
             changed = True
 
     om_launch = rootfs / "usr/bin/omamobile-launch"
@@ -2218,7 +2225,7 @@ def patch_firefox_and_launchers(rootfs: pathlib.Path) -> bool:
                 "        return ({wm} if wm else set()), None\n"
             )
             if needle in t:
-                om_launch.write_text(t.replace(needle, inject, 1), encoding="utf-8")
+                _write_file(om_launch, t.replace(needle, inject, 1))
                 os.chmod(om_launch, 0o755)
                 changed = True
 
@@ -2253,7 +2260,7 @@ def patch_fingerprint_idle_poll(rootfs: pathlib.Path) -> bool:
         old = "running: root.shown || root.screenOpen || (root.sensor === null && root.stackInstalled)"
         new = "running: root.shown || root.screenOpen"
         if old in t:
-            p.write_text(t.replace(old, new, 1), encoding="utf-8")
+            _write_file(p, t.replace(old, new, 1))
             changed = True
     if changed:
         _clear_qml_cache(rootfs)
@@ -2281,7 +2288,7 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
         old = "SystemClock { id: clock; precision: SystemClock.Seconds }"
         new = "SystemClock { id: clock; precision: SystemClock.Seconds; enabled: root.opened }"
         if old in t:
-            p.write_text(t.replace(old, new, 1), encoding="utf-8")
+            _write_file(p, t.replace(old, new, 1))
             changed = True
 
     lock_view = rootfs / "usr/share/omarchy/shell/plugins/lock/LockView.qml"
@@ -2290,7 +2297,7 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
         old = 'running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0'
         new = 'running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0 && Quickshell.env("ANDY_RUNTIME_DIR") === ""'
         if old in t and 'Quickshell.env("ANDY_RUNTIME_DIR") === ""' not in t.split(old, 1)[1].splitlines()[0]:
-            lock_view.write_text(t.replace(old, new, 1), encoding="utf-8")
+            _write_file(lock_view, t.replace(old, new, 1))
             changed = True
 
     # Relax LockBattery's redundant 15 s process-spawning poll to 60 s on `andy`
@@ -2306,7 +2313,7 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
         old = "    interval: 15000\n    repeat: true\n    running: battery.lit"
         new = "    interval: 60000\n    repeat: true\n    running: battery.lit"
         if old in t:
-            p.write_text(t.replace(old, new, 1), encoding="utf-8")
+            _write_file(p, t.replace(old, new, 1))
             changed = True
 
     if changed:
