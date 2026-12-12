@@ -258,7 +258,12 @@ def patch_shell_json(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
         return False
 
     modified = False
-    if '"omarchy.dev-gallery"' not in raw or '"omarchy.menu"' in raw:
+    if (
+        '"omarchy.dev-gallery"' not in raw
+        or '"omarchy.menu"' in raw
+        or '"omarchy.agents"' in raw
+        or '"omarchy.image-picker"' in raw
+    ):
         all_ids: list[str] = []
         for pat in (
             str(rootfs / "usr/share/omarchy/shell/plugins/*/manifest.json"),
@@ -283,9 +288,13 @@ def patch_shell_json(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
             "omarchy.nightlight",
             "omarchy.media",
             "omarchy.menu",
+            "omarchy.agents",
+            "omarchy.image-picker",
         }
         dp = set(data.get("disabledPlugins", []))
         dp.discard("omarchy.menu")
+        dp.discard("omarchy.agents")
+        dp.discard("omarchy.image-picker")
         for x in all_ids:
             if x not in keep_mobile:
                 dp.add(x)

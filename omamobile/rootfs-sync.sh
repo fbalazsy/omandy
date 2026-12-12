@@ -236,11 +236,31 @@ PAM_EOF
     chmod 0644 "$ROOTFS/etc/pam.d/omarchy-lock-password"
 fi
 
+# 2b. Ensure sudo configuration is never group-writable (e.g. after tar/rsync extraction).
+if [[ -f "$ROOTFS/etc/sudo.conf" ]]; then
+    chmod 0644 "$ROOTFS/etc/sudo.conf" 2>/dev/null || true
+    chown 0:0 "$ROOTFS/etc/sudo.conf" 2>/dev/null || true
+fi
+if [[ -d "$ROOTFS/etc/sudoers.d" ]]; then
+    chmod 0750 "$ROOTFS/etc/sudoers.d" 2>/dev/null || true
+    chmod 0440 "$ROOTFS/etc/sudoers.d"/* 2>/dev/null || true
+    chown -R 0:0 "$ROOTFS/etc/sudoers.d" 2>/dev/null || true
+fi
+
 # 3. Run all idempotent QML, shell, Squeekboard, Firefox, and launcher adaptations in one Python pass.
+# On Android hosts python3 is not in /system/bin; fall back to the container's python3 via chroot.
 if [[ -f "$PROFILE_DIR/patch_rootfs.py" ]]; then
-    ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
-    ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
-        python3 "$PROFILE_DIR/patch_rootfs.py" "$ROOTFS" "$TARGET_UID" "$TARGET_GID"
+    if command -v python3 >/dev/null 2>&1; then
+        ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
+        ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
+            python3 "$PROFILE_DIR/patch_rootfs.py" "$ROOTFS" "$TARGET_UID" "$TARGET_GID"
+    elif [[ -x "$ROOTFS/usr/bin/python3" ]]; then
+        cp -f "$PROFILE_DIR/patch_rootfs.py" "$ROOTFS/tmp/.andy-patch-rootfs.py"
+        ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
+        ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
+            chroot "$ROOTFS" /usr/bin/python3 /tmp/.andy-patch-rootfs.py / "$TARGET_UID" "$TARGET_GID"
+        rm -f "$ROOTFS/tmp/.andy-patch-rootfs.py"
+    fi
 fi
 
 # 4. Seed user lockscreen toggles and optional per-device omacam lens table if provided.
