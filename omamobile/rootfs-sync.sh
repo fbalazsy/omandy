@@ -705,6 +705,10 @@ case "$app_clean_lc" in
     settings|omamobile-settings|org.omamobile.settings)
         launch_id "org.omamobile.Settings"
         ;;
+    "mozilla firefox"|firefox|org.mozilla.firefox)
+        app_clean="firefox"
+        app_clean_lc="firefox"
+        ;;
 esac
 
 # 2. If a matching window is already open in Hyprland, focus it immediately
@@ -800,7 +804,7 @@ fi
 
 LOCK_DIR="$ROOTFS/usr/share/omarchy/shell/plugins/lock"
 if [[ -f "$LOCK_DIR/LockGlance.js" && -f "$LOCK_DIR/LockGlance.qml" && -f "$LOCK_DIR/LockView.qml" && -f "$LOCK_DIR/Service.qml" ]] \
-   && ! grep -q "andy-lock-notif-open-v3" "$LOCK_DIR/Service.qml"; then
+   && (! grep -q "andy-lock-notif-open-v3" "$LOCK_DIR/Service.qml" || ! grep -q "andy-lock-media-and-back-v1" "$LOCK_DIR/LockGlance.qml"); then
     python3 - "$LOCK_DIR" <<'PY' 2>/dev/null || true
 import pathlib, sys
 d = pathlib.Path(sys.argv[1])
@@ -875,6 +879,69 @@ elif "function openCardAfterUnlock" not in t_lg:
     t_lg = t_lg.replace("  function toggleCard(file) {", new_fn + "\n\n  function toggleCard(file) {", 1)
     t_lg = t_lg.replace("onCardClicked: glance.toggleCard(modelData.file)", "onCardClicked: glance.openCardAfterUnlock(modelData)")
     t_lg = t_lg.replace("if (card) glance.toggleCard(card.modelData.file)", "if (card) glance.openCardAfterUnlock(card.modelData)")
+# 3b) LockGlance.qml: tapping media card (outside transport buttons) queues app open & slides to PIN keypad;
+#     edge back-swipe from left or right edge while on PIN keypad slides cleanly back to lockscreen glance.
+if "andy-lock-media-and-back-v1" not in t_lg:
+    media_tap_anchor = """          var control = glanceMedia.visible ? glanceMedia.buttonAt(swipe, mouse.x, mouse.y) : null
+          if (control) {
+            glanceMedia.run(control.action)
+            return
+          }"""
+    media_tap_repl = """          // andy-lock-media-and-back-v1
+          var control = glanceMedia.visible ? glanceMedia.buttonAt(swipe, mouse.x, mouse.y) : null
+          if (control) {
+            glanceMedia.run(control.action)
+            return
+          }
+          if (glanceMedia.visible && glanceMedia.player) {
+            var mp = swipe.mapToItem(glanceMedia, mouse.x, mouse.y)
+            if (mp.x >= 0 && mp.x <= glanceMedia.width && mp.y >= 0 && mp.y <= glanceMedia.height) {
+              var _p = glanceMedia.player
+              var _mApp = String(_p.desktopEntry || _p.identity || "").trim()
+              if (!_mApp && _p.dbusName) {
+                _mApp = String(_p.dbusName).replace(/^org\\.mpris\\.MediaPlayer2\\./, "").replace(/\\.instance[0-9_]+$/, "")
+              }
+              if (_mApp) {
+                glance.openCardAfterUnlock({ app: _mApp, summary: String(_p.trackTitle || "") })
+                return
+              }
+            }
+          }"""
+    if media_tap_anchor in t_lg:
+        t_lg = t_lg.replace(media_tap_anchor, media_tap_repl, 1)
+    edge_back_qml = """
+  // Edge back-swipe from left or right screen edge on the PIN keypad returns to lockscreen glance.
+  Repeater {
+    model: [true, false]
+    delegate: MouseArea {
+      required property bool modelData
+      readonly property bool isLeft: modelData
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
+      anchors.left: isLeft ? parent.left : undefined
+      anchors.right: isLeft ? undefined : parent.right
+      width: Style.space(28)
+      z: 20
+      visible: glance.active && !glance.shown && glance.lock && !glance.lock.authenticatingPassword
+      property real sx: 0
+      property real sy: 0
+      property double st: 0
+      onPressed: function(m) { sx = m.x; sy = m.y; st = Date.now(); if (glance.lock) glance.lock.wakeRequested() }
+      onReleased: function(m) {
+        var dx = m.x - sx
+        var dy = m.y - sy
+        var inward = isLeft ? dx : -dx
+        var quick = (Date.now() - st) < 350 && inward > Style.space(18)
+        if ((inward > Style.space(34) || quick) && Math.abs(dx) > Math.abs(dy)) {
+          glance.show()
+        }
+      }
+    }
+  }
+"""
+    if t_lg.rstrip().endswith("}"):
+        idx = t_lg.rfind("}")
+        t_lg = t_lg[:idx] + edge_back_qml + "}\n"
 p_lg.write_text(t_lg)
 
 # 4) Service.qml: store pendingNotifArgv and route natively right after sessionLock.locked = false
@@ -2153,20 +2220,42 @@ PY
 done
 
 # 5a. Convert App Switcher (`Switcher.qml`) `ScreencopyView` from continuous 120 Hz `live: true`
-#     (`N * 10.4 MB/frame` `glReadPixels` + CPU SHM + VirGL socket uploads causing multi-hundred-ms freezes)
-#     to one-shot GPU texture snapshots (`live: false` + `captureFrame()` on open), keeping crisp real window
-#     previews while making swipe-up Recents & horizontal card scrolling instantaneous.
+#     to retained one-shot GPU texture snapshots (`live: false`, keeping `captureSource` bound while
+#     open windows exist so cards render instantly on swipe-up with zero blank-window delay, and
+#     refreshing immediately via `captureFrame()` on open while still clearing `captureSource` on close).
 for srel in \
     "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml" \
     "usr/share/omarchy/shell/plugins/omamobile.switcher/Switcher.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.switcher/Switcher.qml"; do
     sp="$ROOTFS/$srel"
-    if [[ -f "$sp" ]] && ! grep -q "Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)" "$sp"; then
-        sed -i '/onCaptureSourceChanged: if (captureSource) captureFrame()/d' "$sp"
-        sed -i \
-            -e 's/live: true/live: false\n            Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)\n            onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)/' \
-            -e 's/live: false$/live: false\n            Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)\n            onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)/' \
-            "$sp"
+    if [[ -f "$sp" ]] && ! grep -q "andy-switcher-instant-v2" "$sp"; then
+        python3 - "$sp" <<'PY' 2>/dev/null || true
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+replacement = """          ScreencopyView {
+            // andy-switcher-instant-v2
+            id: preview
+            anchors.fill: parent
+            anchors.margins: card.border.width
+            // Retain the last one-shot snapshot texture while the window stays open
+            // (zero background FPS with live: false) so swipe-up renders cards at 0 ms,
+            // and still drop captureSource before closing a window.
+            captureSource: !root.closingAll && !card.closing ? slot.modelData : null
+            live: false
+            Component.onCompleted: if (captureSource) captureFrame()
+            onCaptureSourceChanged: if (captureSource) captureFrame()
+            Connections {
+              target: root
+              function onOpenedChanged() {
+                if (root.opened && preview.captureSource) preview.captureFrame()
+              }
+            }
+          }"""
+new_t, n = re.subn(r'[ \t]*ScreencopyView\s*\{[^}]*\}', replacement, t, count=1, flags=re.S)
+if n > 0:
+    p.write_text(new_t)
+PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
 done
