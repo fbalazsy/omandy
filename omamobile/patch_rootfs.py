@@ -1508,6 +1508,22 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
 """
                 t = t[:win_end] + pill + t[win_end:]
 
+        # 5a-2c: pause 3s notification subprocess poll during active vertical scroll / drag
+        old_notif_timer = """  Timer {
+    interval: 3000
+    repeat: true
+    running: root.opened
+    onTriggered: root.refreshNotifications()
+  }"""
+        new_notif_timer = """  Timer {
+    interval: 3000
+    repeat: true
+    running: root.opened && !root.openRefreshMoving
+    onTriggered: root.refreshNotifications()
+  }"""
+        if old_notif_timer in t:
+            t = t.replace(old_notif_timer, new_notif_timer, 1)
+
         # 5a-3: Media, Ring/Vibrate, Call sliders + DND ringer silence
         if "andy-audio-ringer-v1" not in t:
             t = t.replace(
@@ -2444,6 +2460,61 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
     return changed
 
 
+MENU_QML_PATHS = (
+    "usr/share/omarchy/shell/plugins/menu/Menu.qml",
+    "usr/share/omamobile/shell/plugins/menu/Menu.qml",
+    "home/andy/.config/omarchy/plugins/menu/Menu.qml",
+)
+
+
+def patch_menu_scroll_qml(rootfs: pathlib.Path) -> bool:
+    """Eliminate Menu.qml vertical scroll stutter and touch-drag cursor strobing.
+
+    1. Adds `cacheBuffer: 2400` to `resultList` so menu delegates are pre-warmed
+       instead of instantiated/destroyed synchronously on the GUI thread mid-scroll.
+    2. Guards `selectFromPointer` against `resultList.moving || resultList.dragging`
+       so synthetic touch-drag pointer motion never strobes `selectedIndex` (`hasCursor`
+       highlight border/background) across rows during vertical flicks.
+    """
+    changed = False
+    for rel in MENU_QML_PATHS:
+        mp = rootfs / rel
+        if not mp.is_file():
+            continue
+        t = mp.read_text(encoding="utf-8", errors="ignore")
+        orig = t
+
+        old_list = """          ListView {
+            id: resultList
+            anchors.fill: parent
+            model: displayModel
+            clip: true"""
+        new_list = """          ListView {
+            id: resultList
+            anchors.fill: parent
+            model: displayModel
+            clip: true
+            cacheBuffer: 2400"""
+        if old_list in t and "cacheBuffer:" not in t.split("id: resultList", 1)[1][:200]:
+            t = t.replace(old_list, new_list, 1)
+
+        old_sel = """  function selectFromPointer(index, item, mouse) {
+    if (!pointerGate.moved(item, mouse)) return"""
+        new_sel = """  function selectFromPointer(index, item, mouse) {
+    if (resultList.moving || resultList.dragging) return
+    if (!pointerGate.moved(item, mouse)) return"""
+        if old_sel in t and "resultList.moving" not in t.split("function selectFromPointer", 1)[1][:200]:
+            t = t.replace(old_sel, new_sel, 1)
+
+        if t != orig:
+            _write_file(mp, t)
+            changed = True
+
+    if changed:
+        _clear_qml_cache(rootfs)
+    return changed
+
+
 def patch_all(
     rootfs: pathlib.Path,
     uid: int = 10500,
@@ -2483,6 +2554,7 @@ def patch_all(
         "firefox_and_launchers": patch_firefox_and_launchers(rootfs),
         "fingerprint_idle_poll": patch_fingerprint_idle_poll(rootfs),
         "idle_timers": patch_idle_timers(rootfs),
+        "menu_scroll_qml": patch_menu_scroll_qml(rootfs),
     }
 
 

@@ -336,6 +336,25 @@ class TestPatchRootfs(unittest.TestCase):
             "usr/share/omamobile/shell/plugins/omamobile.fingerprint/Fingerprint.qml",
             "Item {\n  Timer {\n    interval: root.screenOpen ? 500 : 2000\n    repeat: true\n    running: root.shown || root.screenOpen || (root.sensor === null && root.stackInstalled)\n  }\n}\n",
         )
+        _write(
+            root,
+            "usr/share/omarchy/shell/plugins/menu/Menu.qml",
+            (
+                "Item {\n"
+                "  function selectFromPointer(index, item, mouse) {\n"
+                "    if (!pointerGate.moved(item, mouse)) return\n"
+                "  }\n"
+                "  Item {\n"
+                "          ListView {\n"
+                "            id: resultList\n"
+                "            anchors.fill: parent\n"
+                "            model: displayModel\n"
+                "            clip: true\n"
+                "          }\n"
+                "  }\n"
+                "}\n"
+            ),
+        )
 
     def test_patch_all_applies_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -728,6 +747,64 @@ Item {
             self.assertNotIn("drag.offset", out[bound_idx:])
             self.assertNotIn("MouseArea", out[bound_idx:])
             # Idempotent on second run
+            self.assertFalse(MOD.patch_quicksettings_qml(root))
+
+    def test_menu_scroll_and_quicksettings_scroll_timer_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            menu = _write(
+                root,
+                "usr/share/omarchy/shell/plugins/menu/Menu.qml",
+                """import QtQuick
+Item {
+  function selectFromPointer(index, item, mouse) {
+    if (!pointerGate.moved(item, mouse)) return
+    if (!root.rowSelectable(index)) return
+    root.cursorActive = true
+    root.selectedIndex = index
+  }
+  Item {
+          ListView {
+            id: resultList
+            anchors.fill: parent
+            model: displayModel
+            clip: true
+            spacing: 4
+          }
+  }
+}
+""",
+            )
+            qs = _write(
+                root,
+                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
+                """import QtQuick
+Item {
+  Timer {
+    interval: 3000
+    repeat: true
+    running: root.opened
+    onTriggered: root.refreshNotifications()
+  }
+  PanelWindow {
+    id: win
+    Item { id: shade }
+  }
+  component BoundTile: Item {
+    id: tile
+  }
+}
+""",
+            )
+            self.assertTrue(MOD.patch_menu_scroll_qml(root))
+            menu_out = menu.read_text(encoding="utf-8")
+            self.assertIn("cacheBuffer: 2400", menu_out)
+            self.assertIn("if (resultList.moving || resultList.dragging) return", menu_out)
+            self.assertFalse(MOD.patch_menu_scroll_qml(root))
+
+            self.assertTrue(MOD.patch_quicksettings_qml(root))
+            qs_out = qs.read_text(encoding="utf-8")
+            self.assertIn("running: root.opened && !root.openRefreshMoving", qs_out)
             self.assertFalse(MOD.patch_quicksettings_qml(root))
 
 
