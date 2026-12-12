@@ -2260,6 +2260,44 @@ def patch_fingerprint_idle_poll(rootfs: pathlib.Path) -> bool:
     return changed
 
 
+def patch_idle_timers(rootfs: pathlib.Path) -> bool:
+    """Eliminate unconditional idle polling timers in TimePanel and LockView on `andy`.
+
+    - `omamobile.bar/TimePanel.qml`: gate `SystemClock { precision: SystemClock.Seconds }`
+      on `enabled: root.opened` so it does not wake `quickshell` at 1 Hz while closed.
+    - `plugins/lock/LockView.qml`: gate `lockSensorRetry` (2 s retry for `/run/omamobile-fp-ui/state.json`)
+      off when `ANDY_RUNTIME_DIR` is set (Android BiometricPrompt/KeyMint owns UDFPS).
+    """
+    changed = False
+    for rel in (
+        "usr/share/omamobile/shell/plugins/omamobile.bar/TimePanel.qml",
+        "usr/share/omarchy/shell/plugins/omamobile.bar/TimePanel.qml",
+        "home/andy/.config/omarchy/plugins/omamobile.bar/TimePanel.qml",
+    ):
+        p = rootfs / rel
+        if not p.is_file():
+            continue
+        t = p.read_text(encoding="utf-8", errors="ignore")
+        old = "SystemClock { id: clock; precision: SystemClock.Seconds }"
+        new = "SystemClock { id: clock; precision: SystemClock.Seconds; enabled: root.opened }"
+        if old in t:
+            p.write_text(t.replace(old, new, 1), encoding="utf-8")
+            changed = True
+
+    lock_view = rootfs / "usr/share/omarchy/shell/plugins/lock/LockView.qml"
+    if lock_view.is_file():
+        t = lock_view.read_text(encoding="utf-8", errors="ignore")
+        old = 'running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0'
+        new = 'running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0 && Quickshell.env("ANDY_RUNTIME_DIR") === ""'
+        if old in t and 'Quickshell.env("ANDY_RUNTIME_DIR") === ""' not in t.split(old, 1)[1].splitlines()[0]:
+            lock_view.write_text(t.replace(old, new, 1), encoding="utf-8")
+            changed = True
+
+    if changed:
+        _clear_qml_cache(rootfs)
+    return changed
+
+
 def patch_all(
     rootfs: pathlib.Path,
     uid: int = 10500,
@@ -2298,6 +2336,7 @@ def patch_all(
         "theme_switching": patch_theme_switching(rootfs, uid, gid),
         "firefox_and_launchers": patch_firefox_and_launchers(rootfs),
         "fingerprint_idle_poll": patch_fingerprint_idle_poll(rootfs),
+        "idle_timers": patch_idle_timers(rootfs),
     }
 
 

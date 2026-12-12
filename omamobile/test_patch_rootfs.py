@@ -85,6 +85,7 @@ class TestPatchRootfs(unittest.TestCase):
                 "      layer.textureSize: Qt.size(540, 1080)\n"
                 "      blurMax: 32\n"
                 "      blurMultiplier: 1.0\n"
+                '      running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0\n'
                 "}\n"
             ),
         )
@@ -141,6 +142,11 @@ class TestPatchRootfs(unittest.TestCase):
         _write(root, "usr/share/omarchy/shell/Ui/SampleShape.qml", "Shape { preferredRendererType: Shape.CurveRenderer }\n")
         _write(root, "usr/share/omarchy/shell/plugins/omarchy.dock/manifest.json", '{"id":"omarchy.dock"}\n')
         _write(root, "usr/share/omamobile/shell/plugins/omamobile.bar/manifest.json", '{"id":"omamobile.bar"}\n')
+        _write(
+            root,
+            "usr/share/omamobile/shell/plugins/omamobile.bar/TimePanel.qml",
+            "Panel {\n  id: root\n  SystemClock { id: clock; precision: SystemClock.Seconds }\n}\n",
+        )
         _write(root, "home/andy/.config/omarchy/shell.json", '{"disabledPlugins":["omarchy.menu"]}\n')
         _write(
             root,
