@@ -93,6 +93,9 @@ if [[ -x "$ROOTFS/usr/local/bin/andy" ]]; then
     ln -sf andy "$ROOTFS/usr/local/bin/andy-pam-auth"
 fi
 
+# Remove legacy pre-rename PipeWire drop-in (which duplicated protocol-native and broke pipewire startup).
+rm -f "$ROOTFS/etc/pipewire/pipewire.conf.d/10-omandy-aaudio.conf"
+
 # Disable PipeWire client module-rt on Android KGSL kernels where
 # libpipewire-module-rt triggers SIGKILL in direct-KGSL Vulkan clients
 # (keeps full PipeWire audio, volume, and stream routing intact).
