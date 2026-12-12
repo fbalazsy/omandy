@@ -93,7 +93,7 @@ BRIGHT_EOF
             mkdir -p "$HOME/.local/bin" 2>/dev/null || true
             cat > "$HOME/.local/bin/tailscale" <<'TS_SHIM_EOF'
 #!/usr/bin/env bash
-exec /usr/bin/tailscale --socket="${XDG_RUNTIME_DIR:-/tmp}/tailscaled.sock" "$@"
+exec /usr/bin/tailscale --socket="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tailscaled.sock" "$@"
 TS_SHIM_EOF
             chmod 0755 "$HOME/.local/bin/tailscale"
         fi
@@ -150,6 +150,52 @@ TS_SHIM_EOF
                     else
                         breezeway daemon >/dev/null 2>&1 &
                     fi
+                fi
+            fi
+        fi
+    fi
+
+    # Opt-in non-root OpenSSH daemon on port 2222 (runs in background cgroup so SSH over
+    # Tailscale/LAN stays reachable during screen-off deep sleep; enabled only when
+    # ~/.config/andy/sshd.enabled and ~/.ssh/authorized_keys exist, or ANDY_SSHD=1).
+    if command -v sshd >/dev/null 2>&1; then
+        if [[ ( -f "$HOME/.config/andy/sshd.enabled" || "${ANDY_SSHD:-0}" == "1" ) && -s "$HOME/.ssh/authorized_keys" ]]; then
+            _ssh_dir="$HOME/.config/andy/ssh"
+            _ssh_cfg="$_ssh_dir/sshd_config"
+            _ssh_key="$_ssh_dir/ssh_host_ed25519_key"
+            _ssh_pid="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sshd.pid"
+            mkdir -p "$_ssh_dir" 2>/dev/null || true
+            chmod 700 "$_ssh_dir" 2>/dev/null || true
+            if [[ ! -f "$_ssh_key" ]] && command -v ssh-keygen >/dev/null 2>&1; then
+                ssh-keygen -t ed25519 -N "" -f "$_ssh_key" >/dev/null 2>&1 || true
+            fi
+            if [[ ! -f "$_ssh_cfg" ]]; then
+                cat > "$_ssh_cfg" <<SSHD_EOF
+Port 2222
+HostKey $_ssh_key
+AuthorizedKeysFile $HOME/.ssh/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+UsePAM no
+StrictModes no
+PrintMotd no
+PidFile $_ssh_pid
+Subsystem sftp /usr/lib/ssh/sftp-server
+SSHD_EOF
+            fi
+            if [[ -f "$_ssh_key" && -f "$_ssh_cfg" ]] && ! pgrep -f "$_ssh_cfg" >/dev/null 2>&1; then
+                _ssh_launched=0
+                if command -v andy >/dev/null 2>&1 && [[ -S "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" ]]; then
+                    if andy call --socket "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" \
+                        org.andy.Supervisor.Launch \
+                        "{\"spec\":{\"program\":\"$(command -v sshd)\",\"args\":[\"-D\",\"-f\",\"$_ssh_cfg\"],\"class\":\"background\",\"name\":\"sshd\",\"env\":{\"HOME\":\"$HOME\",\"USER\":\"${USER:-andy}\",\"XDG_RUNTIME_DIR\":\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"}}}" \
+                        >/dev/null 2>&1; then
+                        _ssh_launched=1
+                    fi
+                fi
+                if [[ "$_ssh_launched" -eq 0 ]]; then
+                    "$(command -v sshd)" -D -f "$_ssh_cfg" >/dev/null 2>&1 &
                 fi
             fi
         fi
