@@ -97,36 +97,59 @@ exec /usr/bin/tailscale --socket="${XDG_RUNTIME_DIR:-/tmp}/tailscaled.sock" "$@"
 TS_SHIM_EOF
             chmod 0755 "$HOME/.local/bin/tailscale"
         fi
-        if [[ -f "$_ts_state/tailscaled.state" || -f "$HOME/.config/omamobile/tailscale.enabled" || "${ANDY_TAILSCALE:-0}" == "1" ]]; then
+        if [[ -f "$_ts_state/tailscaled.state" || -f "$_ts_state/tailscale.enabled" || -f "$HOME/.config/omamobile/tailscale.enabled" || "${ANDY_TAILSCALE:-0}" == "1" ]]; then
             mkdir -p "$_ts_state" 2>/dev/null || true
             if [[ ! -S "$_ts_sock" ]]; then
-                if declare -F supervise_bg >/dev/null 2>&1; then
-                    supervise_bg tailscaled \
-                        --tun=userspace-networking \
-                        --statedir="$_ts_state" \
-                        --socket="$_ts_sock" \
-                        --port=0
-                else
-                    tailscaled \
-                        --tun=userspace-networking \
-                        --statedir="$_ts_state" \
-                        --socket="$_ts_sock" \
-                        --port=0 >/dev/null 2>&1 &
+                _ts_launched=0
+                if command -v andy >/dev/null 2>&1 && [[ -S "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" ]]; then
+                    if andy call --socket "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" \
+                        org.andy.Supervisor.Launch \
+                        "{\"spec\":{\"program\":\"$(command -v tailscaled)\",\"args\":[\"--tun=userspace-networking\",\"--statedir=$_ts_state\",\"--socket=$_ts_sock\",\"--port=0\"],\"class\":\"background\",\"name\":\"tailscaled\",\"env\":{\"HOME\":\"$HOME\",\"USER\":\"${USER:-andy}\",\"XDG_RUNTIME_DIR\":\"${XDG_RUNTIME_DIR:-/tmp}\"}}}" \
+                        >/dev/null 2>&1; then
+                        _ts_launched=1
+                    fi
+                fi
+                if [[ "$_ts_launched" -eq 0 ]]; then
+                    if declare -F supervise_bg >/dev/null 2>&1; then
+                        supervise_bg tailscaled \
+                            --tun=userspace-networking \
+                            --statedir="$_ts_state" \
+                            --socket="$_ts_sock" \
+                            --port=0
+                    else
+                        tailscaled \
+                            --tun=userspace-networking \
+                            --statedir="$_ts_state" \
+                            --socket="$_ts_sock" \
+                            --port=0 >/dev/null 2>&1 &
+                    fi
                 fi
             fi
         fi
     fi
 
     # Opt-in Breezeway continuity Varlink daemon (runs on boot only when ~/.config/breezeway/config.toml
-    # or ~/.config/breezeway/enabled exists, or ANDY_BREEZEWAY=1).
+    # or ~/.config/breezeway/enabled exists, or ANDY_BREEZEWAY=1). Placed in the background cgroup so
+    # continuity stays reachable during screen-off deep sleep.
     if command -v breezeway >/dev/null 2>&1; then
         if [[ -f "$HOME/.config/breezeway/config.toml" || -f "$HOME/.config/breezeway/enabled" || "${ANDY_BREEZEWAY:-0}" == "1" ]]; then
             _bw_sock="${XDG_RUNTIME_DIR:-/tmp}/breezeway/org.breezeway.Peer"
             if [[ ! -S "$_bw_sock" ]]; then
-                if declare -F supervise_bg >/dev/null 2>&1; then
-                    supervise_bg breezeway daemon
-                else
-                    breezeway daemon >/dev/null 2>&1 &
+                _bw_launched=0
+                if command -v andy >/dev/null 2>&1 && [[ -S "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" ]]; then
+                    if andy call --socket "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" \
+                        org.andy.Supervisor.Launch \
+                        "{\"spec\":{\"program\":\"$(command -v breezeway)\",\"args\":[\"daemon\"],\"class\":\"background\",\"name\":\"breezeway\",\"env\":{\"HOME\":\"$HOME\",\"USER\":\"${USER:-andy}\",\"XDG_RUNTIME_DIR\":\"${XDG_RUNTIME_DIR:-/tmp}\"}}}" \
+                        >/dev/null 2>&1; then
+                        _bw_launched=1
+                    fi
+                fi
+                if [[ "$_bw_launched" -eq 0 ]]; then
+                    if declare -F supervise_bg >/dev/null 2>&1; then
+                        supervise_bg breezeway daemon
+                    else
+                        breezeway daemon >/dev/null 2>&1 &
+                    fi
                 fi
             fi
         fi
