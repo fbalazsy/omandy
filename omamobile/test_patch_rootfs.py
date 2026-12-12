@@ -281,6 +281,9 @@ class TestPatchRootfs(unittest.TestCase):
                 "              onIconClicked: audio.toggleMute()\n"
                 "            }\n"
                 "  }\n"
+                "  component BoundTile: Tile {\n"
+                "    onClicked: if (backend) backend.toggle()\n"
+                "  }\n"
                 "}\n"
             ),
         )
@@ -367,11 +370,12 @@ class TestPatchRootfs(unittest.TestCase):
             qs = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml").read_text()
             self.assertIn("andy-ipc-inproc-v15", qs)
             self.assertIn("andy-bottom-swipe-dismiss", qs)
-            self.assertIn("andy-bottom-edge-dismiss-v1", qs)
+            self.assertIn("andy-bottom-edge-dismiss-v2", qs)
+            self.assertLess(qs.index("bottomDismissStrip"), qs.index("component BoundTile:"))
             self.assertIn("andy-audio-ringer-v1", qs)
             self.assertIn("omarchy-audio-output-volume", qs)
             sw = (root / "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml").read_text()
-            self.assertIn("andy-switcher-instant-v3", sw)
+            self.assertIn("andy-switcher-instant-v4", sw)
             self.assertNotIn("live: true", sw)
             self.assertTrue((root / "usr/bin/omamobile-call-watch.py").is_file())
             self.assertIn("andy-tile-state-jq-v1", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())

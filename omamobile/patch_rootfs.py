@@ -380,12 +380,55 @@ def patch_lock_view_and_glance(rootfs: pathlib.Path) -> bool:
     return changed
 
 
+ANDROID_URI_SCHEMES = (
+    "discord",
+    "whatsapp",
+    "intent",
+    "android-app",
+    "market",
+    "otpauth",
+    "otpauth-migration",
+    "tg",
+    "sgnl",
+    "spotify",
+    "msteams",
+    "slack",
+    "zoomus",
+    "github",
+    "geo",
+    "fb-messenger",
+    "instagram",
+    "vnd.youtube",
+)
+
+
 def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
-    """Default tel:/sms: URI handlers to omaphone and omamessages."""
+    """Default tel:/sms: to omaphone/omamessages and Android app URI schemes to `andy open`."""
+    changed = False
+    uri_desktop = rootfs / "home/andy/.local/share/applications/andy-android-uri.desktop"
+    mimes = ";".join(f"x-scheme-handler/{s}" for s in ANDROID_URI_SCHEMES) + ";"
+    desktop_text = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Android URI Handler\n"
+        "Exec=/usr/local/bin/andy open %u --dispatch\n"
+        "NoDisplay=true\n"
+        "Terminal=false\n"
+        f"MimeType={mimes}\n"
+    )
+    if not uri_desktop.is_file() or uri_desktop.read_text(encoding="utf-8", errors="ignore") != desktop_text:
+        _write_file(uri_desktop, desktop_text, 0o644)
+        _chown(uri_desktop, uid, gid)
+        changed = True
+
     mimeapps = rootfs / "home/andy/.config/mimeapps.list"
     mimeapps.parent.mkdir(parents=True, exist_ok=True)
-    if mimeapps.is_file() and "x-scheme-handler/tel=org.omamobile.Phone.desktop" in mimeapps.read_text(encoding="utf-8"):
-        return False
+    orig = mimeapps.read_text(encoding="utf-8") if mimeapps.is_file() else ""
+    if (
+        "x-scheme-handler/tel=org.omamobile.Phone.desktop" in orig
+        and "x-scheme-handler/discord=andy-android-uri.desktop" in orig
+    ):
+        return changed
     cp = configparser.RawConfigParser()
     cp.optionxform = str  # type: ignore[assignment]
     if mimeapps.is_file():
@@ -394,6 +437,8 @@ def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
         cp.add_section("Default Applications")
     cp.set("Default Applications", "x-scheme-handler/tel", "org.omamobile.Phone.desktop")
     cp.set("Default Applications", "x-scheme-handler/sms", "org.omamobile.Messages.desktop")
+    for s in ANDROID_URI_SCHEMES:
+        cp.set("Default Applications", f"x-scheme-handler/{s}", "andy-android-uri.desktop")
     buf = io.StringIO()
     cp.write(buf, space_around_delimiters=False)
     _write_file(mimeapps, buf.getvalue())
@@ -1389,13 +1434,37 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
             if old_list in t and "interactive: contentHeight > height + 1" not in t.split("id: shadeList", 1)[1][:180]:
                 t = t.replace(old_list, new_list, 1)
 
-        # 5a-2b: bottom-edge swipe-up dismiss strip
-        if "andy-bottom-edge-dismiss-v1" not in t:
-            last = t.rfind("}")
-            win_end = t.rfind("}", 0, last) if last > 0 else -1
+        # 5a-2b: bottom-edge swipe-up dismiss strip (inside PanelWindow, NEVER inside component BoundTile!)
+        # First repair any previously mis-injected strip inside `component BoundTile` on existing rootfs.
+        bound_idx = t.find("component BoundTile:")
+        if bound_idx > 0 and "andy-bottom-edge-dismiss-v1" in t[bound_idx:]:
+            head = t[:bound_idx]
+            tail = t[bound_idx:]
+            tail = re.sub(
+                r"\n?[ \t]*// andy-bottom-edge-dismiss-v1:.*?bottomDismissStrip.*?^\s*\}\n",
+                "\n",
+                tail,
+                flags=re.S | re.M,
+            )
+            t = head + tail
+
+        if "andy-bottom-edge-dismiss-v2" not in t:
+            # Remove v1 from PanelWindow if present so we can place v2 cleanly
+            if "andy-bottom-edge-dismiss-v1" in t:
+                t = re.sub(
+                    r"\n?[ \t]*// andy-bottom-edge-dismiss-v1:.*?bottomDismissStrip.*?^\s*\}\n",
+                    "\n",
+                    t,
+                    flags=re.S | re.M,
+                )
+            # Find the closing `}` of PanelWindow right before `// A tile bound to its backend` / `component BoundTile:`
+            marker = t.find("component BoundTile:")
+            if marker < 0:
+                marker = t.rfind("}")
+            win_end = t.rfind("}", 0, marker) if marker > 0 else -1
             if win_end > 0:
                 pill = """
-    // andy-bottom-edge-dismiss-v1: always-reachable Android-style bottom swipe-up dismiss strip
+    // andy-bottom-edge-dismiss-v2: always-reachable Android-style bottom swipe-up dismiss strip
     Item {
       id: bottomDismissStrip
       visible: root.opened && !root.editing
@@ -1697,9 +1766,9 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
 
 
 def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
-    """Use RAM-cached tmpfs thumbnails under one-shot ScreencopyView in Switcher.qml."""
+    """Keep resident one-shot ScreencopyView GPU textures + async tmpfs thumbnails in Switcher.qml."""
     changed = False
-    replacement = """          // andy-switcher-instant-v3
+    replacement = """          // andy-switcher-instant-v4
           property int thumbVersion: 0
           readonly property string thumbKey: (root.addressOf(slot.modelData) || String(slot.modelData ? slot.modelData.appId : "win")).replace(/[^A-Za-z0-9._-]/g, "_")
           readonly property string thumbFile: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omamobile-switcher-" + thumbKey + ".jpg"
@@ -1728,22 +1797,31 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
             anchors.fill: parent
             anchors.margins: card.border.width
             fillMode: Image.PreserveAspectCrop
-            asynchronous: false
-            cache: false
+            asynchronous: true
+            cache: true
             source: card.thumbFile ? ("file://" + card.thumbFile + (card.thumbVersion > 0 ? ("?v=" + card.thumbVersion) : "")) : ""
-            visible: status === Image.Ready
+            visible: status === Image.Ready && !preview.hasContent
           }
 
           ScreencopyView {
             id: preview
             anchors.fill: parent
             anchors.margins: card.border.width
-            captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null
+            // Keep captureSource resident with live:false (0 FPS when closed) so the last GPU
+            // texture displays at 0 ms on frame 1 when Switcher opens, then refreshes in-place.
+            captureSource: !root.closingAll && !card.closing ? slot.modelData : null
             live: false
             opacity: hasContent ? 1 : 0
             Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)
             onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)
             onHasContentChanged: if (hasContent && root.opened) saveThumb.restart()
+          }
+
+          Connections {
+            target: root
+            function onOpenedChanged() {
+              if (root.opened && preview.captureSource) preview.captureFrame()
+            }
           }
 
           Timer {
@@ -1766,7 +1844,20 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
         if not sp.is_file():
             continue
         t = sp.read_text(encoding="utf-8")
+        if "andy-switcher-instant-v4" in t:
+            continue
         if "andy-switcher-instant-v3" in t:
+            t_new = re.sub(
+                r"[ \t]*// andy-switcher-instant-v3.*?id: saveThumb.*?^\s*\}",
+                replacement,
+                t,
+                count=1,
+                flags=re.S | re.M,
+            )
+            if t_new != t:
+                _write_file(sp, t_new)
+                _clear_qml_cache(rootfs)
+                changed = True
             continue
         m = re.search(r"[ \t]*ScreencopyView\s*\{", t)
         if not m:
