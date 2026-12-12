@@ -2220,41 +2220,100 @@ PY
 done
 
 # 5a. Convert App Switcher (`Switcher.qml`) `ScreencopyView` from continuous 120 Hz `live: true`
-#     to retained one-shot GPU texture snapshots (`live: false`, keeping `captureSource` bound while
-#     open windows exist so cards render instantly on swipe-up with zero blank-window delay, and
-#     refreshing immediately via `captureFrame()` on open while still clearing `captureSource` on close).
+#     to instant RAM-cached (`tmpfs`) thumbnails under one-shot `ScreencopyView` (`live: false`).
+#     Because `PanelWindow.visible = false` releases Qt SceneGraph GPU textures on hide, keeping a
+#     lightweight `grabToImage` JPEG in `$XDG_RUNTIME_DIR` (`tmpfs`) lets every card render its real
+#     window screenshot at 0 ms on swipe-up (with an app-icon fallback for brand-new windows), while
+#     `ScreencopyView` refreshes cleanly on top once `hasContent` arrives.
 for srel in \
     "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml" \
     "usr/share/omarchy/shell/plugins/omamobile.switcher/Switcher.qml" \
     "home/andy/.config/omarchy/plugins/omamobile.switcher/Switcher.qml"; do
     sp="$ROOTFS/$srel"
-    if [[ -f "$sp" ]] && ! grep -q "andy-switcher-instant-v2" "$sp"; then
+    if [[ -f "$sp" ]] && ! grep -q "andy-switcher-instant-v3" "$sp"; then
         python3 - "$sp" <<'PY' 2>/dev/null || true
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-replacement = """          ScreencopyView {
-            // andy-switcher-instant-v2
+replacement = """          // andy-switcher-instant-v3
+          property int thumbVersion: 0
+          readonly property string thumbKey: (root.addressOf(slot.modelData) || String(slot.modelData ? slot.modelData.appId : "win")).replace(/[^A-Za-z0-9._-]/g, "_")
+          readonly property string thumbFile: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omamobile-switcher-" + thumbKey + ".jpg"
+          readonly property string fallbackIconSource: {
+            var id = slot.modelData ? String(slot.modelData.appId || "") : ""
+            if (!id) return ""
+            var e = typeof DesktopEntries.heuristicLookup === "function" ? DesktopEntries.heuristicLookup(id) : DesktopEntries.byId(id)
+            var icon = e && e.icon ? String(e.icon) : ""
+            if (!icon) return ""
+            if (icon.charAt(0) === "/") return "file://" + icon
+            return "image://icon/" + icon
+          }
+
+          Image {
+            anchors.centerIn: parent
+            width: Style.space(64)
+            height: Style.space(64)
+            sourceSize: Qt.size(width, height)
+            source: card.fallbackIconSource
+            visible: source !== "" && thumbImg.status !== Image.Ready && !preview.hasContent
+            opacity: 0.7
+          }
+
+          Image {
+            id: thumbImg
+            anchors.fill: parent
+            anchors.margins: card.border.width
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: false
+            cache: false
+            source: card.thumbFile ? ("file://" + card.thumbFile + (card.thumbVersion > 0 ? ("?v=" + card.thumbVersion) : "")) : ""
+            visible: status === Image.Ready
+          }
+
+          ScreencopyView {
             id: preview
             anchors.fill: parent
             anchors.margins: card.border.width
-            // Retain the last one-shot snapshot texture while the window stays open
-            // (zero background FPS with live: false) so swipe-up renders cards at 0 ms,
-            // and still drop captureSource before closing a window.
-            captureSource: !root.closingAll && !card.closing ? slot.modelData : null
+            captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null
             live: false
-            Component.onCompleted: if (captureSource) captureFrame()
-            onCaptureSourceChanged: if (captureSource) captureFrame()
-            Connections {
-              target: root
-              function onOpenedChanged() {
-                if (root.opened && preview.captureSource) preview.captureFrame()
-              }
+            opacity: hasContent ? 1 : 0
+            Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)
+            onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)
+            onHasContentChanged: if (hasContent && root.opened) saveThumb.restart()
+          }
+
+          Timer {
+            id: saveThumb
+            interval: 80
+            onTriggered: {
+              if (!root.opened || !preview.hasContent || !card.thumbFile) return
+              var w = Math.max(120, Math.round(card.width))
+              var h = Math.max(120, Math.round(card.height))
+              preview.grabToImage(function(res) {
+                if (res && card.thumbFile) {
+                  res.saveToFile(card.thumbFile)
+                  card.thumbVersion += 1
+                }
+              }, Qt.size(w, h))
             }
           }"""
-new_t, n = re.subn(r'[ \t]*ScreencopyView\s*\{[^}]*\}', replacement, t, count=1, flags=re.S)
-if n > 0:
-    p.write_text(new_t)
+# Replace the entire ScreencopyView { ... } block (balanced braces, works for vanilla, v1, or v2)
+m = re.search(r'[ \t]*ScreencopyView\s*\{', t)
+if m:
+    start = m.start()
+    brace = t.find('{', start)
+    depth = 0
+    end = -1
+    for i in range(brace, len(t)):
+        if t[i] == '{':
+            depth += 1
+        elif t[i] == '}':
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if end > start:
+        p.write_text(t[:start] + replacement + t[end:])
 PY
         rm -rf "$ROOTFS/home/andy/.cache/quickshell" "$ROOTFS/home/andy/.cache/qmlcache" 2>/dev/null || true
     fi
