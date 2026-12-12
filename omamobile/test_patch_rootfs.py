@@ -370,7 +370,7 @@ class TestPatchRootfs(unittest.TestCase):
             qs = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml").read_text()
             self.assertIn("andy-ipc-inproc-v15", qs)
             self.assertIn("andy-bottom-swipe-dismiss", qs)
-            self.assertIn("andy-bottom-edge-dismiss-v2", qs)
+            self.assertIn("andy-bottom-edge-dismiss-v3", qs)
             self.assertLess(qs.index("bottomDismissStrip"), qs.index("component BoundTile:"))
             self.assertIn("andy-audio-ringer-v1", qs)
             self.assertIn("omarchy-audio-output-volume", qs)
@@ -683,6 +683,52 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         r_nfc = self._run("rfkill", "unblock", "nfc")
         self.assertEqual(r_nfc.returncode, 0)
         self.assertIn('org.andy.Nfc.SetEnabled {"enabled":true}', self.log_file.read_text())
+
+    def test_quicksettings_repairs_corrupted_v1_bound_tile(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            qs = root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml"
+            _write(
+                root,
+                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
+                """import QtQuick
+Item {
+  PanelWindow {
+    id: win
+    Item { id: shade }
+  }
+  component BoundTile: Item {
+    id: tile
+    // andy-bottom-edge-dismiss-v1: always-reachable bottom swipe-up dismiss strip
+    Item {
+      id: bottomDismissStrip
+      Rectangle {
+        width: 96
+      }
+      MouseArea {
+        anchors.fill: parent
+        property real startY: 0
+        onPressed: function(mouse) { startY = mouse.y; drag.offset = 0 }
+        onReleased: {
+          if (drag.offset < -Style.space(28)) root.dismiss()
+          drag.offset = 0
+        }
+        onCanceled: drag.offset = 0
+      }
+    }
+  }
+}
+""",
+            )
+            self.assertTrue(MOD.patch_quicksettings_qml(root))
+            out = qs.read_text(encoding="utf-8")
+            bound_idx = out.index("component BoundTile:")
+            self.assertIn("andy-bottom-edge-dismiss-v3", out[:bound_idx])
+            self.assertNotIn("bottomDismissStrip", out[bound_idx:])
+            self.assertNotIn("drag.offset", out[bound_idx:])
+            self.assertNotIn("MouseArea", out[bound_idx:])
+            # Idempotent on second run
+            self.assertFalse(MOD.patch_quicksettings_qml(root))
 
 
 if __name__ == "__main__":

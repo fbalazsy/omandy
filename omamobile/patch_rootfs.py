@@ -380,45 +380,14 @@ def patch_lock_view_and_glance(rootfs: pathlib.Path) -> bool:
     return changed
 
 
-ANDROID_URI_SCHEMES = (
-    "discord",
-    "whatsapp",
-    "intent",
-    "android-app",
-    "market",
-    "otpauth",
-    "otpauth-migration",
-    "tg",
-    "sgnl",
-    "spotify",
-    "msteams",
-    "slack",
-    "zoomus",
-    "github",
-    "geo",
-    "fb-messenger",
-    "instagram",
-    "vnd.youtube",
-)
-
-
 def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
-    """Default tel:/sms: to omaphone/omamessages and Android app URI schemes to `andy open`."""
+    """Default tel:/sms: to omaphone/omamessages; Android app URI schemes are discovered dynamically by `andyd`."""
     changed = False
-    uri_desktop = rootfs / "home/andy/.local/share/applications/andy-android-uri.desktop"
-    mimes = ";".join(f"x-scheme-handler/{s}" for s in ANDROID_URI_SCHEMES) + ";"
-    desktop_text = (
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=Android URI Handler\n"
-        "Exec=/usr/local/bin/andy open %u --dispatch\n"
-        "NoDisplay=true\n"
-        "Terminal=false\n"
-        f"MimeType={mimes}\n"
-    )
-    if not uri_desktop.is_file() or uri_desktop.read_text(encoding="utf-8", errors="ignore") != desktop_text:
-        _write_file(uri_desktop, desktop_text, 0o644)
-        _chown(uri_desktop, uid, gid)
+    # Clean up any legacy static URI handler desktop file; `andyd` emits per-app `MimeType=x-scheme-handler/*`
+    # dynamically from each installed Android app's manifest `<intent-filter>`.
+    legacy_uri_desktop = rootfs / "home/andy/.local/share/applications/andy-android-uri.desktop"
+    if legacy_uri_desktop.exists():
+        legacy_uri_desktop.unlink(missing_ok=True)
         changed = True
 
     mimeapps = rootfs / "home/andy/.config/mimeapps.list"
@@ -426,7 +395,7 @@ def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
     orig = mimeapps.read_text(encoding="utf-8") if mimeapps.is_file() else ""
     if (
         "x-scheme-handler/tel=org.omamobile.Phone.desktop" in orig
-        and "x-scheme-handler/discord=andy-android-uri.desktop" in orig
+        and "andy-android-uri.desktop" not in orig
     ):
         return changed
     cp = configparser.RawConfigParser()
@@ -435,10 +404,11 @@ def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
         cp.read(mimeapps, encoding="utf-8")
     if not cp.has_section("Default Applications"):
         cp.add_section("Default Applications")
+    for k, v in list(cp.items("Default Applications")):
+        if v.strip() == "andy-android-uri.desktop":
+            cp.remove_option("Default Applications", k)
     cp.set("Default Applications", "x-scheme-handler/tel", "org.omamobile.Phone.desktop")
     cp.set("Default Applications", "x-scheme-handler/sms", "org.omamobile.Messages.desktop")
-    for s in ANDROID_URI_SCHEMES:
-        cp.set("Default Applications", f"x-scheme-handler/{s}", "andy-android-uri.desktop")
     buf = io.StringIO()
     cp.write(buf, space_around_delimiters=False)
     _write_file(mimeapps, buf.getvalue())
@@ -1380,6 +1350,47 @@ def patch_resize_flush(rootfs: pathlib.Path) -> bool:
     return changed
 
 
+def _strip_bottom_dismiss_blocks(text: str) -> str:
+    """Remove any full or partially-truncated bottomDismissStrip QML block by brace depth."""
+    while True:
+        idx = text.find("id: bottomDismissStrip")
+        if idx < 0:
+            break
+        item_start = text.rfind("Item {", 0, idx)
+        if item_start < 0:
+            break
+        line_start = text.rfind("\n", 0, item_start)
+        block_start = line_start + 1 if line_start >= 0 else 0
+        prev_nl = text.rfind("\n", 0, max(0, block_start - 1))
+        prev_line = text[(prev_nl + 1 if prev_nl >= 0 else 0):block_start]
+        if "andy-bottom-edge-dismiss-" in prev_line:
+            block_start = prev_nl + 1 if prev_nl >= 0 else 0
+        brace_pos = text.find("{", item_start)
+        depth = 0
+        end = brace_pos
+        while end < len(text):
+            ch = text[end]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end += 1
+                    break
+            end += 1
+        if end < len(text) and text[end] == "\n":
+            end += 1
+        text = text[:block_start] + text[end:]
+
+    text = re.sub(
+        r"\n?[ \t]*MouseArea\s*\{\s*anchors\.fill:\s*parent\s*property real startY:\s*0.*?drag\.offset\s*=\s*0\s*\}\s*\}\s*\n?",
+        "\n",
+        text,
+        flags=re.S,
+    )
+    return text
+
+
 def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
     """Apply QuickSettings swipe-up dismiss, bottom dismiss strip, and Media/Ring/Call sliders."""
     changed = False
@@ -1435,36 +1446,25 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
                 t = t.replace(old_list, new_list, 1)
 
         # 5a-2b: bottom-edge swipe-up dismiss strip (inside PanelWindow, NEVER inside component BoundTile!)
-        # First repair any previously mis-injected strip inside `component BoundTile` on existing rootfs.
+        # Always repair any previously mis-injected or truncated strip inside `component BoundTile`.
         bound_idx = t.find("component BoundTile:")
-        if bound_idx > 0 and "andy-bottom-edge-dismiss-v1" in t[bound_idx:]:
-            head = t[:bound_idx]
-            tail = t[bound_idx:]
-            tail = re.sub(
-                r"\n?[ \t]*// andy-bottom-edge-dismiss-v1:.*?bottomDismissStrip.*?^\s*\}\n",
-                "\n",
-                tail,
-                flags=re.S | re.M,
-            )
-            t = head + tail
+        if bound_idx > 0 and (
+            "bottomDismissStrip" in t[bound_idx:]
+            or "andy-bottom-edge-dismiss-" in t[bound_idx:]
+            or "drag.offset < -Style.space(28)" in t[bound_idx:]
+        ):
+            t = t[:bound_idx] + _strip_bottom_dismiss_blocks(t[bound_idx:])
 
-        if "andy-bottom-edge-dismiss-v2" not in t:
-            # Remove v1 from PanelWindow if present so we can place v2 cleanly
-            if "andy-bottom-edge-dismiss-v1" in t:
-                t = re.sub(
-                    r"\n?[ \t]*// andy-bottom-edge-dismiss-v1:.*?bottomDismissStrip.*?^\s*\}\n",
-                    "\n",
-                    t,
-                    flags=re.S | re.M,
-                )
-            # Find the closing `}` of PanelWindow right before `// A tile bound to its backend` / `component BoundTile:`
+        if "andy-bottom-edge-dismiss-v3" not in t:
+            t = _strip_bottom_dismiss_blocks(t)
+            # Find the closing `}` of PanelWindow right before `component BoundTile:`
             marker = t.find("component BoundTile:")
             if marker < 0:
                 marker = t.rfind("}")
             win_end = t.rfind("}", 0, marker) if marker > 0 else -1
             if win_end > 0:
                 pill = """
-    // andy-bottom-edge-dismiss-v2: always-reachable Android-style bottom swipe-up dismiss strip
+    // andy-bottom-edge-dismiss-v3: always-reachable Android-style bottom swipe-up dismiss strip
     Item {
       id: bottomDismissStrip
       visible: root.opened && !root.editing
@@ -2329,6 +2329,29 @@ def patch_firefox_and_launchers(rootfs: pathlib.Path) -> bool:
     if legacy_uwsm.exists() or legacy_uwsm.is_symlink():
         legacy_uwsm.unlink(missing_ok=True)
         changed = True
+
+    # Ensure `omarchy-agent --pick` also opens the agent picker when the configured
+    # default agent is not installed yet (instead of exiting 1 silently from the launcher).
+    om_agent = rootfs / "usr/bin/omarchy-agent"
+    if _is_regular_file(om_agent):
+        t = om_agent.read_text(encoding="utf-8")
+        old_missing = (
+            'if omarchy-cmd-missing "$agent" && ! { [[ $agent == "openclaw" ]] && omarchy-pkg-present openclaw; }; then\n'
+            '  echo "$agent is not installed. Choose an installed agent with: omarchy default agent <name>" >&2\n'
+            '  exit 1\n'
+            'fi'
+        )
+        new_missing = (
+            'if omarchy-cmd-missing "$agent" && ! { [[ $agent == "openclaw" ]] && omarchy-pkg-present openclaw; }; then\n'
+            '  [[ $pick == "true" ]] && exec omarchy-menu summon setup.default.agent\n'
+            '  echo "$agent is not installed. Choose an installed agent with: omarchy default agent <name>" >&2\n'
+            '  exit 1\n'
+            'fi'
+        )
+        if old_missing in t:
+            _write_file(om_agent, t.replace(old_missing, new_missing, 1))
+            os.chmod(om_agent, 0o755)
+            changed = True
     return changed
 
 
