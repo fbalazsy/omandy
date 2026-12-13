@@ -1806,9 +1806,20 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
 
 
 def _make_switcher_panel_resident(text: str) -> str:
-    """Keep Switcher PanelWindow mapped with empty input mask when closed (0 ms open, resident GPU textures)."""
-    if "andy-switcher-resident-v1" in text:
+    """Keep Switcher PanelWindow mapped off-screen with empty input mask when closed (0 ms open, resident GPU textures)."""
+    if "andy-switcher-resident-v2" in text:
         return text
+    if "andy-switcher-resident-v1" in text:
+        t_up = text.replace("andy-switcher-resident-v1", "andy-switcher-resident-v2")
+        t_up = t_up.replace(
+            "  anchors.fill: parent\n      opacity: root.opened ? 1 : 0",
+            "  width: parent.width\n      height: parent.height\n      y: root.opened ? 0 : parent.height + 4",
+        )
+        t_up = t_up.replace(
+            "  anchors.fill: parent\n  opacity: root.opened ? 1 : 0",
+            "  width: parent.width\n  height: parent.height\n  y: root.opened ? 0 : parent.height + 4",
+        )
+        return t_up
     m = re.search(
         r"([ \t]*PanelWindow\s*\{\s*\n\s*id:\s*overlay\s*\n\s*\n\s*)visible:\s*root\.opened\n(.*?\n)([ \t]*)onVisibleChanged:\s*if\s*\(visible\)\s*cards\.centreOn\(0\)\s*\n",
         text,
@@ -1836,8 +1847,8 @@ def _make_switcher_panel_resident(text: str) -> str:
     indent = m.group(3)
     new_header = (
         m.group(1)
-        + "// andy-switcher-resident-v1: keep layer surface + Vulkan swapchain + ScreencopyView\n"
-        + f"{indent}// GPU textures mapped across opens (identical to Launcher.qml) for 0 ms open.\n"
+        + "// andy-switcher-resident-v2: keep layer surface + Vulkan swapchain + ScreencopyView\n"
+        + f"{indent}// GPU textures mapped off-screen (identical to Launcher.qml) so pre-capture runs at opacity 1.\n"
         + f"{indent}visible: true\n"
         + f"{indent}mask: Region {{ item: root.opened ? switcherSheet : null }}\n"
         + m.group(2)
@@ -1847,8 +1858,9 @@ def _make_switcher_panel_resident(text: str) -> str:
         + f"{indent}}}\n\n"
         + f"{indent}Item {{\n"
         + f"{indent}  id: switcherSheet\n"
-        + f"{indent}  anchors.fill: parent\n"
-        + f"{indent}  opacity: root.opened ? 1 : 0\n"
+        + f"{indent}  width: parent.width\n"
+        + f"{indent}  height: parent.height\n"
+        + f"{indent}  y: root.opened ? 0 : parent.height + 4\n"
         + f"{indent}  enabled: root.opened\n"
     )
     body = text[m.end() : pw_end]
