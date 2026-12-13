@@ -3765,6 +3765,13 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
           return
         }
         hold.stop()
+        if (swipeY === 0 && swipeX === 0 && centroid && centroid.pressPosition && centroid.position) {
+          swipeX = centroid.position.x - centroid.pressPosition.x
+          swipeY = centroid.position.y - centroid.pressPosition.y
+          if (!axis && (Math.abs(swipeX) >= 8 || Math.abs(swipeY) >= 8)) {
+            axis = Math.abs(swipeX) > Math.abs(swipeY) * 1.15 ? "x" : "y"
+          }
+        }
         var now = root.clock()
         var vx = LauncherModel.speedOf(samplesX, now)
         var vy = LauncherModel.speedOf(samplesY, now)
@@ -3822,6 +3829,22 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
           swipeArea.morphCancel()
           root.keyboardCall("hideKeyboard")
           root.expand()
+          return
+        }
+
+        // Controlled slow swipe UP past -85 px and stopped/released slowly: open App Switcher
+        if (root.appOnScreen && swipeY <= -85 && vy > -220) {
+          var hadMorph = morphActive
+          if (hadMorph) {
+            morphActive = false
+            swipeArea.morphDispatch('hl.plugin.hyprmorph.finish("card-only",' + swipeArea.morphCardArgs() + ')')
+          }
+          if (root.switcherRef && typeof root.switcherRef.commitOpen === "function") {
+            root.switcherRef.commitOpen(0, hadMorph)
+          } else {
+            root.showRecents()
+          }
+          Qt.callLater(root.hapticTick)
           return
         }
 
@@ -3902,7 +3925,7 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
         if not lp.is_file():
             continue
         t = lp.read_text(encoding="utf-8")
-        if "andy-touch-gestures-v4" in t:
+        if "andy-touch-gestures-v5" in t:
             continue
         orig = t
 
@@ -3951,9 +3974,9 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
         # 4) Replace HomeSwipe gesture logic ONLY (leave vanilla HomePill untouched)
         t = _replace_named_block(t, "component HomeSwipe: Item {", touch_home_swipe)
 
-        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t or "andy-touch-gestures-v3" in t:
-            if not t.startswith("// andy-touch-gestures-v4\n"):
-                t = "// andy-touch-gestures-v4\n" + t
+        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t or "andy-touch-gestures-v3" in t or "andy-touch-gestures-v4" in t:
+            if not t.startswith("// andy-touch-gestures-v5\n"):
+                t = "// andy-touch-gestures-v5\n" + t
             _write_file(lp, t)
             changed = True
     return changed
@@ -4325,7 +4348,7 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
         if not sp.is_file():
             continue
         t = sp.read_text(encoding="utf-8")
-        if "andy-touch-gestures-v4" in t:
+        if "andy-touch-gestures-v5" in t:
             continue
         orig = t
 
@@ -4450,10 +4473,12 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
                 1,
             )
 
-        # 3b) Keep overlay Wayland render loop ticking at 120 Hz during pre-warm/slide + smooth y slide (zero GUI edits)
+        # 3b) Keep overlay Wayland render loop ticking at 120 Hz during pre-warm/slide + smooth y slide (zero GUI edits).
+        # Never expand the overlay input mask during an interactive gesture (dock swipe UP lives on Bottom layer;
+        # expanding Overlay mask mid-drag cancels the active touch on the dock).
         t = t.replace(
-            "    mask: Region { item: root.opened ? switcherSheet : null }",
             "    mask: Region { item: (root.opened || root.gestureActive) ? switcherSheet : null }",
+            "    mask: Region { item: root.opened ? switcherSheet : null }",
             1,
         )
         t = t.replace(
@@ -4567,9 +4592,9 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
                 if "      MouseArea { anchors.fill: parent }" in ab_slice and "bandHomeSwipe" not in ab_slice:
                     t = t[:ab_idx] + ab_slice.replace("      MouseArea { anchors.fill: parent }", band_swipe_addition, 1) + t[ab_end:]
 
-        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t or "andy-touch-gestures-v3" in t:
-            if not t.startswith("// andy-touch-gestures-v4\n"):
-                t = "// andy-touch-gestures-v4\n" + t
+        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t or "andy-touch-gestures-v3" in t or "andy-touch-gestures-v4" in t:
+            if not t.startswith("// andy-touch-gestures-v5\n"):
+                t = "// andy-touch-gestures-v5\n" + t
             _write_file(sp, t)
             changed = True
     return changed

@@ -1125,7 +1125,8 @@ Item {
 
             # Launcher: pure bottom gestures, quick app switch, pause-to-switcher, invisible fullscreen strip, BackLink, 1:1 hyprmorph Lua wiring (zero GUI edits)
             launcher_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml").read_text()
-            self.assertIn("andy-touch-gestures-v4", launcher_txt)
+            self.assertIn("andy-touch-gestures-v5", launcher_txt)
+            self.assertIn("swipeY <= -85 && vy > -220", launcher_txt)
             self.assertIn("commitOpen(0, hadMorph)", launcher_txt)
             self.assertIn("omamobile-home-fullscreen", launcher_txt)
             self.assertIn("SwitcherLinkClient.qml", launcher_txt)
@@ -1158,6 +1159,7 @@ Item {
             self.assertIn("property bool captureBlocked: false", sw_txt)
             self.assertIn("id: captureUnblockTimer", sw_txt)
             self.assertIn("if (root.captureBlocked)", sw_txt)
+            self.assertNotIn("(root.opened || root.gestureActive) ? switcherSheet", sw_txt)
             self.assertNotIn("Math.abs(slot.index - cards.currentIndex) <= 1", sw_txt)
             self.assertIn("bandHomeSwipe", sw_txt)
             self.assertIn("id: actionRow", sw_txt)
