@@ -1585,6 +1585,91 @@ Item {
             self.assertFalse(MOD.patch_firefox_and_launchers(root))
             self.assertFalse(MOD.patch_session_and_shell_hygiene(root))
 
+    def test_touch_gestures_upgrade_and_deduplication(self) -> None:
+        """Upgrading from a prior marker prefix or repairing duplicated QML properties must never duplicate properties."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # 1) Simulate a DrawerSwipe.qml with both a legacy marker block and a duplicated shadeLink block
+            _write(
+                root,
+                "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml",
+                """import QtQuick
+import qs.Commons as Commons
+import "HomeModel.js" as HomeModel
+
+Item {
+  id: swipe
+  // andy-legacy-gestures-v3: 1:1 swipe-down Notification Shade + swipe-up App Drawer
+  Loader {
+    id: shadeLink
+    source: Qt.resolvedUrl("../omamobile.quicksettings/ShadeLinkClient.qml")
+  }
+  readonly property var shadeRef: shadeLink.item ? shadeLink.item.shade : null
+
+  // andy-touch-gestures-v3: 1:1 swipe-down Notification Shade + swipe-up App Drawer
+  Loader {
+    id: shadeLink
+    source: Qt.resolvedUrl("../omamobile.quicksettings/ShadeLinkClient.qml")
+  }
+  readonly property var shadeRef: shadeLink.item ? shadeLink.item.shade : null
+
+  Item {
+    anchors.fill: parent
+    DragHandler { id: drag }
+  }
+}
+""",
+            )
+            # 2) Simulate a QuickSettings.qml with legacy marker + duplicated sheet visible: line
+            _write(
+                root,
+                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
+                """// andy-touch-gestures-v4
+// andy-legacy-gestures-v4
+import QtQuick
+import "WifiModel.js" as WifiModel
+import "ShadeLink.js" as ShadeLink
+
+Item {
+  id: root
+  // andy-legacy-gestures-v3: ShadeLink + BackLink + interruptible 1:1 pull-down with projected velocity
+  property bool pullActive: false
+  Component.onCompleted: { refreshProbe(); ShadeLink.publish(root) }
+  Component.onDestruction: ShadeLink.withdraw(root)
+
+  PanelWindow {
+    visible: true
+    mask: Region { item: root.opened ? qsMaskTarget : null }
+    Item { id: qsMaskTarget; anchors.fill: parent }
+
+    BorderSurface {
+      id: sheet
+      objectName: "sheet"
+      visible: root.opened || root.pullActive || root.reveal > 0
+      visible: root.opened || root.pullActive || root.reveal > 0
+    }
+  }
+}
+""",
+            )
+
+            self.assertTrue(MOD.patch_touch_gestures(root))
+
+            ds_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml").read_text()
+            self.assertEqual(ds_txt.count("id: shadeLink"), 1)
+            self.assertEqual(ds_txt.count("readonly property var shadeRef:"), 1)
+            self.assertIn("andy-touch-gestures-v3", ds_txt)
+            self.assertEqual(ds_txt.count("{"), ds_txt.count("}"))
+
+            qs_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml").read_text()
+            self.assertEqual(qs_txt.count("visible: root.opened || root.pullActive || root.reveal > 0"), 1)
+            self.assertEqual(qs_txt.count("property bool pullActive:"), 1)
+            self.assertEqual(qs_txt.count("ShadeLink.withdraw(root)"), 1)
+            self.assertEqual(qs_txt.count("{"), qs_txt.count("}"))
+
+            # Strict idempotence on second pass
+            self.assertFalse(MOD.patch_touch_gestures(root))
+
 
 if __name__ == "__main__":
     unittest.main()

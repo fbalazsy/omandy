@@ -4307,8 +4307,9 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
         orig = t
 
         # 0) Upgrade/repair v1/v2 -> v3 (strip v1 GUI chrome/scale/title edits and upgrade MRU/interruptibility block)
-        v1_mru_idx = t.find("  // andy-touch-gestures-v1: True MRU")
-        if v1_mru_idx >= 0:
+        mru_tag_idx = t.find(": True MRU")
+        v1_mru_idx = t.rfind("\n", 0, mru_tag_idx) + 1 if mru_tag_idx >= 0 else -1
+        if v1_mru_idx >= 0 and t[v1_mru_idx:mru_tag_idx].lstrip().startswith("// andy-"):
             win_idx = t.find("  readonly property var windows: {", v1_mru_idx)
             if win_idx > v1_mru_idx:
                 win_end = _find_brace_block(t, t.find("{", win_idx))
@@ -4810,15 +4811,19 @@ def _patch_touch_bar_and_quicksettings(rootfs: pathlib.Path) -> bool:
         if not qsp.is_file():
             continue
         t = qsp.read_text(encoding="utf-8")
-        if "andy-touch-gestures-v4" in t:
+        if "andy-touch-gestures-v4" in t and (
+            "      visible: root.opened || root.pullActive || root.reveal > 0\n"
+            "      visible: root.opened || root.pullActive || root.reveal > 0\n"
+        ) not in t:
             continue
         orig = t
 
-        # Upgrade v1/v3 -> v4 in-place if previously patched
-        if "  // andy-touch-gestures-v1: ShadeLink + BackLink" in t:
-            v1_s = t.find("  // andy-touch-gestures-v1: ShadeLink + BackLink")
+        # Upgrade any prior ShadeLink + BackLink block in-place regardless of marker prefix
+        shade_tag_idx = t.find(": ShadeLink + BackLink")
+        if shade_tag_idx >= 0:
+            v1_s = t.rfind("\n", 0, shade_tag_idx) + 1
             v1_e = t.find("  Component.onDestruction: ShadeLink.withdraw(root)", v1_s)
-            if v1_s >= 0 and v1_e > v1_s:
+            if v1_s >= 0 and v1_e > v1_s and t[v1_s:shade_tag_idx].lstrip().startswith("// andy-"):
                 v1_end = v1_e + len("  Component.onDestruction: ShadeLink.withdraw(root)")
                 t = t[:v1_s] + qs_shade_link_block + t[v1_end:]
 
@@ -4871,11 +4876,22 @@ def _patch_touch_bar_and_quicksettings(rootfs: pathlib.Path) -> bool:
             "    Rectangle {\n      visible: root.opened || root.pullActive || root.reveal > 0\n      anchors.fill: parent\n      color: Commons.Color.menu.scrim\n      opacity: root.reveal\n    }",
             1,
         )
-        t = t.replace(
-            '    BorderSurface {\n      id: sheet\n      objectName: "sheet"\n',
-            '    BorderSurface {\n      id: sheet\n      objectName: "sheet"\n      visible: root.opened || root.pullActive || root.reveal > 0\n',
-            1,
-        )
+        # Deduplicate any repeated sheet visibility line left by an earlier marker rename
+        while (
+            "      visible: root.opened || root.pullActive || root.reveal > 0\n"
+            "      visible: root.opened || root.pullActive || root.reveal > 0\n"
+        ) in t:
+            t = t.replace(
+                "      visible: root.opened || root.pullActive || root.reveal > 0\n"
+                "      visible: root.opened || root.pullActive || root.reveal > 0\n",
+                "      visible: root.opened || root.pullActive || root.reveal > 0\n",
+            )
+        if '    BorderSurface {\n      id: sheet\n      objectName: "sheet"\n      visible:' not in t:
+            t = t.replace(
+                '    BorderSurface {\n      id: sheet\n      objectName: "sheet"\n',
+                '    BorderSurface {\n      id: sheet\n      objectName: "sheet"\n      visible: root.opened || root.pullActive || root.reveal > 0\n',
+                1,
+            )
         t = _replace_named_block(t, "MouseArea {\n        id: drag", qs_drag_area)
         scrim_idx = t.find("// andy-bottom-swipe-dismiss")
         if scrim_idx > 0:
@@ -4895,7 +4911,8 @@ def _patch_touch_bar_and_quicksettings(rootfs: pathlib.Path) -> bool:
                 t = _replace_named_block(t, "MouseArea {", qs_handle_mouse, search_from=hma_start)
 
         if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v3" in t:
-            t = "// andy-touch-gestures-v4\n" + t
+            if not t.startswith("// andy-touch-gestures-v4\n"):
+                t = "// andy-touch-gestures-v4\n" + t
             _write_file(qsp, t)
             changed = True
 
@@ -5210,14 +5227,23 @@ def _patch_touch_home_screen(rootfs: pathlib.Path) -> bool:
         if not dp.is_file():
             continue
         t = dp.read_text(encoding="utf-8")
-        if "andy-touch-gestures-v3" in t:
+        if "andy-touch-gestures-v3" in t and t.count("id: shadeLink") == 1:
             continue
         orig = t
         if "import qs.Commons as Commons" not in t and 'import "HomeModel.js" as HomeModel' in t:
             t = t.replace('import "HomeModel.js" as HomeModel', 'import qs.Commons as Commons\nimport "HomeModel.js" as HomeModel', 1)
-        prev_idx = t.find("  // andy-touch-gestures-v2: 1:1 swipe-down Notification Shade")
+        # Match any prior ShadeLink injection structurally (regardless of marker prefix)
+        # so upgrades and accidental duplicates collapse cleanly to a single block.
+        prev_idx = -1
+        tag_idx = t.find(": 1:1 swipe-down Notification Shade")
+        if tag_idx >= 0:
+            line_start = t.rfind("\n", 0, tag_idx) + 1
+            if t[line_start:tag_idx].lstrip().startswith("// andy-"):
+                prev_idx = line_start
         if prev_idx < 0:
-            prev_idx = t.find("  // andy-touch-gestures-v1: 1:1 swipe-down Notification Shade")
+            loader_idx = t.find("  Loader {\n    id: shadeLink")
+            if loader_idx >= 0:
+                prev_idx = loader_idx
         if prev_idx >= 0:
             t = t[:prev_idx] + drawer_swipe_drag.replace("andy-touch-gestures-v1", "andy-touch-gestures-v3", 1) + "\n}\n"
         else:
