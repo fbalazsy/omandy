@@ -24,16 +24,16 @@ command -v omarchy-shell >/dev/null 2>&1 || exit 0
 
 case "$EVENT" in
     lock)
-        OMARCHY_SHELL_IPC_TIMEOUT=0.5s omarchy-shell -q lock lock || true
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if OMARCHY_SHELL_IPC_TIMEOUT=0.2s omarchy-shell lock status 2>/dev/null | grep -q '"secure":true'; then
+        OMARCHY_SHELL_IPC_TIMEOUT=0.8s omarchy-shell -q lock lock || true
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            if OMARCHY_SHELL_IPC_TIMEOUT=0.4s omarchy-shell lock status 2>/dev/null | grep -q '"secure":true'; then
                 break
             fi
             sleep 0.05
         done
-        OMARCHY_SHELL_IPC_TIMEOUT=0.3s omarchy-shell -q lock dark || true
+        OMARCHY_SHELL_IPC_TIMEOUT=0.8s omarchy-shell -q lock dark || true
         ;;
     wake)
-        OMARCHY_SHELL_IPC_TIMEOUT=0.3s omarchy-shell -q lock wake || true
+        OMARCHY_SHELL_IPC_TIMEOUT=0.8s omarchy-shell -q lock wake || true
         ;;
 esac

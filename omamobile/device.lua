@@ -65,6 +65,7 @@ elseif path_exists("/dev/kgsl-3d0") then
   --   * OpenGL/EGL apps (Firefox WebRender) render on Turnip Vulkan via Zink+Kopper
   hl.env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/freedreno_icd.json")
   hl.env("MESA_LOADER_DRIVER_OVERRIDE", "zink")
+  hl.env("MESA_VK_WSI_PRESENT_MODE", "mailbox")
   hl.env("LD_PRELOAD", "/usr/local/lib/libandy_kgsl_egl.so")
   hl.env("QSG_RHI_BACKEND", "vulkan")
   hl.env("QSG_RENDER_LOOP", "threaded")

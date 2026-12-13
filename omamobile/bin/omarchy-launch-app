@@ -56,6 +56,9 @@ export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
 if [[ -c /dev/kgsl-3d0 ]]; then
     export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.json"
+    export NODEVICE_SELECT="${NODEVICE_SELECT:-1}"
+    export VK_LOADER_LAYERS_DISABLE="${VK_LOADER_LAYERS_DISABLE:-~implicit~}"
+    export GSK_RENDERER="${GSK_RENDERER:-vulkan}"
     export MESA_LOADER_DRIVER_OVERRIDE="zink"
     export LD_PRELOAD="/usr/local/lib/libandy_kgsl_egl.so"
 fi
