@@ -1,0 +1,15 @@
+{
+  "panelWidthPx": 1080,
+  "cornerRadiusPx": 115,
+  "radius": 51,
+  "topLeft": 51,
+  "topRight": 51,
+  "bottomLeft": 51,
+  "bottomRight": 51,
+  "uiRadius": 23,
+  "sheetTopRadius": 51,
+  "sheetBottomRadius": 51,
+  "bottomInset": 22,
+  "barLeft": 30,
+  "barRight": 30
+}

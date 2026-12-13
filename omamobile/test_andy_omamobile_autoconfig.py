@@ -74,15 +74,31 @@ class TestOmamobileAutoconfig(unittest.TestCase):
         self.assertEqual(cfg["sizeHorizontal"], 56)
         self.assertEqual(cfg["cutoutLeft"], 30)
         self.assertEqual(cfg["cutoutRight"], 30)
+        self.assertEqual(cfg["screenCornerRadius"], 51)
+        self.assertEqual(cfg["uiCornerRadius"], 23)
+        self.assertEqual(cfg["sheetTopRadius"], 51)
+        self.assertEqual(cfg["sheetBottomRadius"], 51)
+        self.assertEqual(cfg["bottomInset"], 22)
 
         with tempfile.TemporaryDirectory() as td:
-            self.assertTrue(MOD.apply_autoconfig(info, td, system_cutout_path=None))
+            self.assertTrue(MOD.apply_autoconfig(info, td, system_cutout_path=None, system_corners_path=None))
             with open(os.path.join(td, ".config/andy/display.lua")) as f:
-                self.assertIn("1080x2412@120, 0x0, 2.25", f.read())
+                lua = f.read()
+                self.assertIn("1080x2412@120, 0x0, 2.25", lua)
+                self.assertNotIn("decoration", lua)
             with open(os.path.join(td, ".config/omarchy/shell.toml")) as f:
                 self.assertIn("size-horizontal = 56", f.read())
             with open(os.path.join(td, ".config/omamobile/bar-cutout.json")) as f:
                 self.assertEqual(json.load(f), {"left": 30, "right": 30})
+            with open(os.path.join(td, ".config/omamobile/screen-corners.json")) as f:
+                sc = json.load(f)
+                self.assertEqual(sc["panelWidthPx"], 1080)
+                self.assertEqual(sc["cornerRadiusPx"], 115)
+                self.assertEqual(sc["radius"], 51)
+                self.assertEqual(sc["uiRadius"], 23)
+                self.assertEqual(sc["sheetTopRadius"], 51)
+                self.assertEqual(sc["sheetBottomRadius"], 51)
+                self.assertEqual(sc["bottomInset"], 22)
             with open(os.path.join(td, ".config/omacam/lenses.toml")) as f:
                 lenses = f.read()
                 self.assertIn('id = "/andy/camera/0"', lenses)
@@ -107,6 +123,42 @@ class TestOmamobileAutoconfig(unittest.TestCase):
         self.assertEqual(cfg["sizeHorizontal"], 44)
         self.assertEqual(cfg["cutoutLeft"], 0)
         self.assertEqual(cfg["cutoutRight"], 0)
+        self.assertEqual(cfg["screenCornerRadius"], 0)
+        self.assertEqual(cfg["uiCornerRadius"], 0)
+        self.assertEqual(cfg["sheetTopRadius"], 0)
+        self.assertEqual(cfg["sheetBottomRadius"], 0)
+        self.assertEqual(cfg["bottomInset"], 0)
+
+    def test_display_get_info_asymmetric_corners(self):
+        reply = {
+            "displays": [
+                {
+                    "id": 0,
+                    "kind": "internal",
+                    "widthPx": 1080,
+                    "heightPx": 2340,
+                    "dpi": 420,
+                    "refreshRatesHz": [60.0, 120.0],
+                    "cutoutRects": [{"left": 500, "top": 24, "right": 580, "bottom": 88}],
+                    "roundedCornerRadiusPx": 108,
+                    "roundedCornerTopLeftPx": 108,
+                    "roundedCornerTopRightPx": 108,
+                    "roundedCornerBottomLeftPx": 81,
+                    "roundedCornerBottomRightPx": 81,
+                    "powerState": "on",
+                }
+            ]
+        }
+        info = MOD.unwrap_hardware_info(reply)
+        cfg = MOD.compute_display_config(info["display"])
+        self.assertEqual(cfg["scale"], 2.25)
+        self.assertEqual(cfg["refreshHz"], 120)
+        self.assertEqual(cfg["screenCornerTopLeft"], 48)
+        self.assertEqual(cfg["screenCornerBottomLeft"], 36)
+        self.assertEqual(cfg["sheetTopRadius"], 48)
+        self.assertEqual(cfg["sheetBottomRadius"], 36)
+        self.assertEqual(cfg["uiCornerRadius"], 22)
+        self.assertEqual(cfg["bottomInset"], 15)
 
     def test_autoconfig_lock_preserves_manual_user_overrides(self):
         info = {"device": "locked", "display": {"widthPx": 1080, "heightPx": 2400, "refreshHz": 60}, "cameras": []}

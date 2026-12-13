@@ -15,7 +15,7 @@ System policy (identical across Linux and Android apps, zero per-app hardcoding)
   - Focused window requests `landscape` -> natural landscape (`transform = 3`, camera left).
   - Focused window requests `sensor_landscape` / `user_landscape` -> `transform = 1` if the
     phone is physically `left-up` (camera right), otherwise `transform = 3` (camera left).
-    Overrides rotation-lock just like iOS/Android games & fullscreen video, and automatically
+    Overrides rotation-lock just like mobile games & fullscreen video, and automatically
     restores portrait/locked orientation when leaving the window.
   - Focused window requests `reverse_landscape` -> `transform = 1`.
   - Focused window requests `portrait` / `sensor_portrait` / `user_portrait` -> `transform = 0`.

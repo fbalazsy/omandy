@@ -4,12 +4,15 @@
 # when `ANDY_PROFILE=omamobile`. Keeps all Omarchy & omamobile-shell adaptations cleanly isolated
 # from the DE/WM-agnostic `andy` core layer.
 
-if [[ -r /usr/share/omarchy/default/uwsm/env.d/10-omarchy ]]; then
-    set +u
-    # shellcheck disable=SC1091
-    source /usr/share/omarchy/default/uwsm/env.d/10-omarchy
-    set -u
-fi
+for _env_file in /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/omarchy/default/environment.d/10-omarchy.conf; do
+    if [[ -r "$_env_file" ]]; then
+        set +u
+        # shellcheck disable=SC1090
+        source "$_env_file"
+        set -u
+        break
+    fi
+done
 
 export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
 export NO_AT_BRIDGE="${NO_AT_BRIDGE:-1}"
@@ -34,9 +37,9 @@ if [[ "${ANDY_SESSION:-auto}" == "auto" ]]; then
 fi
 
 if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
-    # Auto-generate per-device display/cutout/camera configs once from live `org.andy.System.GetHardware`
+    # Auto-generate per-device display/cutout/corner/camera configs once from live `org.andy.Display.GetInfo`
     # (skip Python startup on subsequent boots once generated).
-    if [[ ! -f "$HOME/.config/andy/display.lua" || ! -f "$HOME/.config/omamobile/bar-cutout.json" ]]; then
+    if [[ ! -f "$HOME/.config/andy/display.lua" || ! -f "$HOME/.config/omamobile/bar-cutout.json" || ! -f "$HOME/.config/omamobile/screen-corners.json" ]]; then
         if [[ -S /run/andy/org.andy.Framework ]] && command -v andy-omamobile-autoconfig >/dev/null 2>&1; then
             andy-omamobile-autoconfig >/dev/null 2>&1 || true
         fi

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Zero-systemd compatibility shim for Omarchy's `omarchy-launch-app` (which uses
+# `systemd-run --user --scope` on desktop systemd hosts).
+# If a live systemd --user session is available, delegates to upstream
+# `/usr/share/omarchy/bin/omarchy-launch-app`; otherwise strips `-p PROP=VAL`
+# scope options, sanitizes shell-only env vars, and execs the target directly.
+set -euo pipefail
+
+usage() {
+    echo "Usage: omarchy-launch-app [-p PROPERTY=VALUE]... [--] <command> [args...]" >&2
+    exit 2
+}
+
+if [[ -z "${ANDY_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private" && -x /usr/share/omarchy/bin/omarchy-launch-app ]]; then
+    exec /usr/share/omarchy/bin/omarchy-launch-app "$@"
+fi
+
+while (( $# > 0 )); do
+    case "$1" in
+        -p)
+            (( $# >= 2 )) || usage
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            usage
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if (( $# == 0 )) || [[ -z "$1" ]]; then
+    echo "omarchy-launch-app: missing command" >&2
+    exit 2
+fi
+
+# Prevent child apps spawned from quickshell from inheriting shell-only env vars
+# and guarantee native Wayland IME (`GTK_IM_MODULE=wayland`, `MOZ_ENABLE_WAYLAND=1`).
+unset GALLIUM_DRIVER VTEST_SOCKET_NAME QS_DISABLE_DMABUF ANDY_SHARE_QTRHI \
+      ANDY_VK_SHARE_DEVICE QSG_RENDER_LOOP VN_DEBUG QT_QPA_PLATFORMTHEME \
+      QT_NO_XDG_DESKTOP_PORTAL GTK_USE_PORTAL
+export GTK_IM_MODULE="${GTK_IM_MODULE:-wayland}"
+export QT_IM_MODULE="${QT_IM_MODULE:-wayland}"
+export INPUT_METHOD="${INPUT_METHOD:-none}"
+export XMODIFIERS="${XMODIFIERS:-@im=none}"
+export MOZ_ENABLE_WAYLAND=1
+export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
+if [[ -c /dev/kgsl-3d0 ]]; then
+    export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/freedreno_icd.json"
+    export MESA_LOADER_DRIVER_OVERRIDE="zink"
+    export LD_PRELOAD="/usr/local/lib/libandy_kgsl_egl.so"
+fi
+
+exec "$@"

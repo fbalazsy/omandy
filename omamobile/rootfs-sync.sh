@@ -48,9 +48,12 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             "$PROFILE_DIR/bar-cutout.json" \
             ${DEVICE_DIR:+"$DEVICE_DIR/display.conf"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/display.lua"} \
+            ${DEVICE_DIR:+"$DEVICE_DIR/bar-cutout.json"} \
+            ${DEVICE_DIR:+"$DEVICE_DIR/screen-corners.json"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/lenses.toml"} \
             /system_ext/etc/andy/libandy_kgsl_egl.so \
             /system_ext/etc/andy/andy_drv_video.so \
+            /system_ext/etc/andy/hyprmorph.so \
             /system_ext/bin/andy \
             /system_ext/bin/andy-app-window \
             /system_ext/bin/andy-session \
@@ -86,6 +89,10 @@ if [[ -f /system_ext/etc/andy/andy_drv_video.so ]]; then
     mkdir -p "$ROOTFS/usr/lib/dri"
     cp -f /system_ext/etc/andy/andy_drv_video.so "$ROOTFS/usr/lib/dri/andy_drv_video.so"
     chmod 0755 "$ROOTFS/usr/lib/dri/andy_drv_video.so"
+fi
+if [[ -f /system_ext/etc/andy/hyprmorph.so ]]; then
+    cp -f /system_ext/etc/andy/hyprmorph.so "$ROOTFS/usr/local/lib/hyprmorph.so"
+    chmod 0755 "$ROOTFS/usr/local/lib/hyprmorph.so"
 fi
 for sys_bin in andy andy-app-window andy-session andy-venus; do
     if [[ -x "/system_ext/bin/$sys_bin" ]]; then
@@ -203,6 +210,21 @@ fi
 if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/bar-cutout.json" ]]; then
     cp -f "$DEVICE_DIR/bar-cutout.json" "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
     chmod 0644 "$ROOTFS/usr/share/omamobile/shell/bar-cutout.json"
+fi
+if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/screen-corners.json" ]]; then
+    cp -f "$DEVICE_DIR/screen-corners.json" "$ROOTFS/usr/share/omamobile/shell/screen-corners.json"
+    chmod 0644 "$ROOTFS/usr/share/omamobile/shell/screen-corners.json"
+fi
+# Export upstream `omamobile-shell` rounded-corner env vars when panelWidthPx/cornerRadiusPx are present.
+_SC_FILE="$ROOTFS/home/andy/.config/omamobile/screen-corners.json"
+[[ -f "$_SC_FILE" ]] || _SC_FILE="$ROOTFS/usr/share/omamobile/shell/screen-corners.json"
+if [[ -f "$_SC_FILE" ]]; then
+    _SC_R=$(sed -n 's/.*"cornerRadiusPx"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_SC_FILE" | head -n1)
+    _SC_W=$(sed -n 's/.*"panelWidthPx"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_SC_FILE" | head -n1)
+    if [[ -n "$_SC_R" && "$_SC_R" -gt 0 && -n "$_SC_W" && "$_SC_W" -gt 0 ]]; then
+        printf 'OMAMOBILE_SCREEN_CORNER_RADIUS=%s\nOMAMOBILE_SCREEN_PANEL_WIDTH=%s\n' "$_SC_R" "$_SC_W" \
+            >> "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf"
+    fi
 fi
 if [[ -n "$DEVICE_DIR" && -f "$DEVICE_DIR/shell.toml" && -d "$ROOTFS/home/andy" ]]; then
     mkdir -p "$ROOTFS/home/andy/.config/omarchy"
