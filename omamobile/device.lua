@@ -155,6 +155,8 @@ if path_exists(HYPRMORPH) and hl.plugin and hl.plugin.load then
         },
       },
     })
+    pcall(hl.animation, { leaf = "hyprmorphSettle", enabled = true, speed = 1.4, bezier = "easeOutQuint" })
+    pcall(hl.animation, { leaf = "hyprmorphHome", enabled = true, speed = 1.6, bezier = "easeOutQuint" })
   end
 end
 

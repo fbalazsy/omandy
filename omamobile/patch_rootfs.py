@@ -1991,6 +1991,10 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
 
           function requestFreshCapture(isRetry) {
             if (root.closingAll || card.closing || !slot.modelData) return
+            if (root.captureBlocked) {
+              if (root.opened) openRefresh.restart()
+              return
+            }
             if (!isRetry) retryCount = 0
             var back = (activeSlot === 0 && previewA.hasContent) ? 1
                      : (activeSlot === 1 && previewB.hasContent) ? 0
@@ -2151,10 +2155,11 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
           // ScreencopyView capture storm on frame 0 (warm VRAM textures render at 120 Hz immediately).
           Timer {
             id: openRefresh
-            interval: card.hasAnyPreview ? 240 : (170 + Math.min(slot.index, 4) * 50)
+            interval: card.hasAnyPreview ? 480 : (200 + Math.min(slot.index, 4) * 50)
             onTriggered: {
               if (root.opened && !root.closingAll && !card.closing) {
-                card.requestFreshCapture(false)
+                if (root.captureBlocked) openRefresh.restart()
+                else card.requestFreshCapture(false)
               }
             }
           }
@@ -3626,6 +3631,9 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
 
     function morphBegin() {
       if (swipe.morphActive) return
+      if (root.switcherRef && typeof root.switcherRef.gesturePrepare === "function") {
+        root.switcherRef.gesturePrepare()
+      }
       swipe.morphActive = true
       swipe.lastMorphT = 0
       morphDispatch("hl.plugin.hyprmorph.begin()")
@@ -3839,12 +3847,13 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
       onTriggered: {
         if (!swipe.active || swipe.recents || swipe.axis === "x" || root.opened || root.isQuickSettingsOpen()) return
         swipe.recents = true
-        if (swipe.morphActive) {
+        var hadMorph = swipe.morphActive
+        if (hadMorph) {
           swipe.morphActive = false
           swipeArea.morphDispatch('hl.plugin.hyprmorph.finish("card-only",' + swipeArea.morphCardArgs() + ')')
         }
         if (root.switcherRef && typeof root.switcherRef.commitOpen === "function") {
-          root.switcherRef.commitOpen(0)
+          root.switcherRef.commitOpen(0, hadMorph)
         } else {
           root.showRecents()
         }
@@ -3893,7 +3902,7 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
         if not lp.is_file():
             continue
         t = lp.read_text(encoding="utf-8")
-        if "andy-touch-gestures-v3" in t:
+        if "andy-touch-gestures-v4" in t:
             continue
         orig = t
 
@@ -3942,8 +3951,9 @@ def _patch_touch_launcher(rootfs: pathlib.Path) -> bool:
         # 4) Replace HomeSwipe gesture logic ONLY (leave vanilla HomePill untouched)
         t = _replace_named_block(t, "component HomeSwipe: Item {", touch_home_swipe)
 
-        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t:
-            t = "// andy-touch-gestures-v3\n" + t
+        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t or "andy-touch-gestures-v3" in t:
+            if not t.startswith("// andy-touch-gestures-v4\n"):
+                t = "// andy-touch-gestures-v4\n" + t
             _write_file(lp, t)
             changed = True
     return changed
@@ -3962,10 +3972,12 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
   property real gestureBase: 0
   property bool gestureActive: false
   property bool warm: false
+  property bool captureBlocked: false
   property real gestureSpeed: 0
   readonly property real travel: Math.max(1, overlay.height > 0 ? overlay.height : 1000)
 
   Timer { id: warmTimer; interval: 600; onTriggered: root.warm = false }
+  Timer { id: captureUnblockTimer; interval: 420; onTriggered: root.captureBlocked = false }
 
   NumberAnimation {
     id: switcherSettle
@@ -4019,9 +4031,12 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
   }
 
   // Wake overlay's Wayland render loop before Switcher opens so frame 0 never waits ~100 ms on compositor.
+  // Also block ScreencopyView captures while a window is being morphed so cards never capture shrunk geometry.
   function gesturePrepare() {
     if (opened) return false
     warm = true
+    captureBlocked = true
+    captureUnblockTimer.stop()
     warmTimer.restart()
     captureNudge += 1
     if (!gestureActive && progress <= 0.001) cards.centreOn(0)
@@ -4061,9 +4076,16 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
     return false
   }
 
-  function commitOpen(speed) {
+  function commitOpen(speed, fromMorph) {
     gestureActive = false
+    captureBlocked = true
+    captureUnblockTimer.restart()
     gestureSpeed = Number(speed) || 0
+    if (fromMorph) {
+      switcherSettle.stop()
+      cards.centreOn(0)
+      progress = 1
+    }
     if (shell && typeof shell.summon === "function") shell.summon(pluginId, "{}")
     else open("{}")
     return true
@@ -4071,6 +4093,7 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
 
   function cancelGesture() {
     gestureActive = false
+    captureUnblockTimer.restart()
     if (!opened) {
       warmTimer.stop()
       if (progress > 0.001) settleTo(false, 0)
@@ -4302,7 +4325,7 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
         if not sp.is_file():
             continue
         t = sp.read_text(encoding="utf-8")
-        if "andy-touch-gestures-v3" in t:
+        if "andy-touch-gestures-v4" in t:
             continue
         orig = t
 
@@ -4403,6 +4426,8 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
   }"""
         new_lifecycle = """  function open(payloadJson) {
     confirmClear = false
+    warm = true
+    captureNudge += 1
     if (!gestureActive && progress <= 0.001) cards.centreOn(0)
     opened = true
     settleTo(true, gestureSpeed)
@@ -4418,6 +4443,12 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
   }"""
         if old_lifecycle in t:
             t = t.replace(old_lifecycle, new_lifecycle, 1)
+        elif "  function open(payloadJson) {\n    confirmClear = false\n    if (!gestureActive && progress <= 0.001) cards.centreOn(0)\n" in t:
+            t = t.replace(
+                "  function open(payloadJson) {\n    confirmClear = false\n    if (!gestureActive && progress <= 0.001) cards.centreOn(0)\n",
+                "  function open(payloadJson) {\n    confirmClear = false\n    warm = true\n    captureNudge += 1\n    if (!gestureActive && progress <= 0.001) cards.centreOn(0)\n",
+                1,
+            )
 
         # 3b) Keep overlay Wayland render loop ticking at 120 Hz during pre-warm/slide + smooth y slide (zero GUI edits)
         t = t.replace(
@@ -4454,10 +4485,11 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
           }"""
         new_open_conn = """          Timer {
             id: openRefresh
-            interval: card.hasAnyPreview ? 240 : (170 + Math.min(slot.index, 4) * 50)
+            interval: card.hasAnyPreview ? 480 : (200 + Math.min(slot.index, 4) * 50)
             onTriggered: {
               if (root.opened && !root.closingAll && !card.closing) {
-                card.requestFreshCapture(false)
+                if (root.captureBlocked) openRefresh.restart()
+                else card.requestFreshCapture(false)
               }
             }
           }
@@ -4479,6 +4511,40 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
           }"""
         if old_open_conn in t:
             t = t.replace(old_open_conn, new_open_conn, 1)
+        if "if (root.captureBlocked)" not in t:
+            t = t.replace(
+                "          function requestFreshCapture(isRetry) {\n"
+                "            if (root.closingAll || card.closing || !slot.modelData) return\n",
+                "          function requestFreshCapture(isRetry) {\n"
+                "            if (root.closingAll || card.closing || !slot.modelData) return\n"
+                "            if (root.captureBlocked) {\n"
+                "              if (root.opened) openRefresh.restart()\n"
+                "              return\n"
+                "            }\n",
+                1,
+            )
+            t = t.replace(
+                "          Timer {\n"
+                "            id: openRefresh\n"
+                "            interval: card.hasAnyPreview ? 240 : (170 + Math.min(slot.index, 4) * 50)\n"
+                "            onTriggered: {\n"
+                "              if (root.opened && !root.closingAll && !card.closing) {\n"
+                "                card.requestFreshCapture(false)\n"
+                "              }\n"
+                "            }\n"
+                "          }",
+                "          Timer {\n"
+                "            id: openRefresh\n"
+                "            interval: card.hasAnyPreview ? 480 : (200 + Math.min(slot.index, 4) * 50)\n"
+                "            onTriggered: {\n"
+                "              if (root.opened && !root.closingAll && !card.closing) {\n"
+                "                if (root.captureBlocked) openRefresh.restart()\n"
+                "                else card.requestFreshCapture(false)\n"
+                "              }\n"
+                "            }\n"
+                "          }",
+                1,
+            )
 
         # 4) Cards ListView: elastic overshoot bounds ONLY (leave all card visuals/titles/chrome vanilla)
         t = t.replace(
@@ -4501,8 +4567,9 @@ def _patch_touch_switcher(rootfs: pathlib.Path) -> bool:
                 if "      MouseArea { anchors.fill: parent }" in ab_slice and "bandHomeSwipe" not in ab_slice:
                     t = t[:ab_idx] + ab_slice.replace("      MouseArea { anchors.fill: parent }", band_swipe_addition, 1) + t[ab_end:]
 
-        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t:
-            t = "// andy-touch-gestures-v3\n" + t
+        if t != orig or "andy-touch-gestures-v1" in t or "andy-touch-gestures-v2" in t or "andy-touch-gestures-v3" in t:
+            if not t.startswith("// andy-touch-gestures-v4\n"):
+                t = "// andy-touch-gestures-v4\n" + t
             _write_file(sp, t)
             changed = True
     return changed
