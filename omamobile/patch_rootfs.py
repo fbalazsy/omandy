@@ -1805,10 +1805,61 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
     return changed
 
 
+def _make_switcher_panel_resident(text: str) -> str:
+    """Keep Switcher PanelWindow mapped with empty input mask when closed (0 ms open, resident GPU textures)."""
+    if "andy-switcher-resident-v1" in text:
+        return text
+    m = re.search(
+        r"([ \t]*PanelWindow\s*\{\s*\n\s*id:\s*overlay\s*\n\s*\n\s*)visible:\s*root\.opened\n(.*?\n)([ \t]*)onVisibleChanged:\s*if\s*\(visible\)\s*cards\.centreOn\(0\)\s*\n",
+        text,
+        flags=re.S,
+    )
+    if not m:
+        return text
+    pw_brace = text.find("{", m.start())
+    if pw_brace < 0:
+        return text
+    depth = 0
+    pw_end = -1
+    for i in range(pw_brace, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                pw_end = i
+                break
+    if pw_end <= m.end():
+        return text
+
+    indent = m.group(3)
+    new_header = (
+        m.group(1)
+        + "// andy-switcher-resident-v1: keep layer surface + Vulkan swapchain + ScreencopyView\n"
+        + f"{indent}// GPU textures mapped across opens (identical to Launcher.qml) for 0 ms open.\n"
+        + f"{indent}visible: true\n"
+        + f"{indent}mask: Region {{ item: root.opened ? switcherSheet : null }}\n"
+        + m.group(2)
+        + f"{indent}Connections {{\n"
+        + f"{indent}  target: root\n"
+        + f"{indent}  function onOpenedChanged() {{ if (root.opened) cards.centreOn(0) }}\n"
+        + f"{indent}}}\n\n"
+        + f"{indent}Item {{\n"
+        + f"{indent}  id: switcherSheet\n"
+        + f"{indent}  anchors.fill: parent\n"
+        + f"{indent}  opacity: root.opened ? 1 : 0\n"
+        + f"{indent}  enabled: root.opened\n"
+    )
+    body = text[m.end() : pw_end]
+    closing = f"\n{indent}}}\n"
+    return text[: m.start()] + new_header + body + closing + text[pw_end:]
+
+
 def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
-    """Keep resident one-shot ScreencopyView GPU textures + async tmpfs thumbnails in Switcher.qml."""
+    """Keep resident PanelWindow + pre-captured one-shot ScreencopyView GPU textures in Switcher.qml."""
     changed = False
-    replacement = """          // andy-switcher-instant-v4
+    replacement = """          // andy-switcher-instant-v5
           property int thumbVersion: 0
           readonly property string thumbKey: (root.addressOf(slot.modelData) || String(slot.modelData ? slot.modelData.appId : "win")).replace(/[^A-Za-z0-9._-]/g, "_")
           readonly property string thumbFile: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omamobile-switcher-" + thumbKey + ".jpg"
@@ -1847,14 +1898,28 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
             id: preview
             anchors.fill: parent
             anchors.margins: card.border.width
-            // Keep captureSource resident with live:false (0 FPS when closed) so the last GPU
-            // texture displays at 0 ms on frame 1 when Switcher opens, then refreshes in-place.
+            // Keep captureSource resident with live:false (0 FPS when closed) so the pre-captured
+            // GPU texture displays at 0 ms on frame 1 when Switcher opens, then refreshes in-place.
             captureSource: !root.closingAll && !card.closing ? slot.modelData : null
             live: false
             opacity: hasContent ? 1 : 0
-            Component.onCompleted: if (captureSource) Qt.callLater(captureFrame)
-            onCaptureSourceChanged: if (captureSource) Qt.callLater(captureFrame)
+            Component.onCompleted: if (captureSource) { Qt.callLater(captureFrame); initialCapture.restart() }
+            onCaptureSourceChanged: if (captureSource) { Qt.callLater(captureFrame); initialCapture.restart() }
             onHasContentChanged: if (hasContent && root.opened) saveThumb.restart()
+          }
+
+          Timer {
+            id: initialCapture
+            interval: 900
+            onTriggered: if (preview.captureSource && !root.opened) preview.captureFrame()
+          }
+
+          Connections {
+            target: slot.modelData
+            ignoreUnknownSignals: true
+            function onActivatedChanged() {
+              if (preview.captureSource && !root.opened) Qt.callLater(preview.captureFrame)
+            }
           }
 
           Connections {
@@ -1883,38 +1948,44 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
         if not sp.is_file():
             continue
         t = sp.read_text(encoding="utf-8")
-        if "andy-switcher-instant-v4" in t:
-            continue
-        if "andy-switcher-instant-v3" in t:
-            t_new = re.sub(
-                r"[ \t]*// andy-switcher-instant-v3.*?id: saveThumb.*?^\s*\}",
-                replacement,
-                t,
-                count=1,
-                flags=re.S | re.M,
-            )
-            if t_new != t:
-                _write_file(sp, t_new)
-                _clear_qml_cache(rootfs)
-                changed = True
-            continue
-        m = re.search(r"[ \t]*ScreencopyView\s*\{", t)
-        if not m:
-            continue
-        start = m.start()
-        brace = t.find("{", start)
-        depth = 0
-        end = -1
-        for i in range(brace, len(t)):
-            if t[i] == "{":
-                depth += 1
-            elif t[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = i + 1
-                    break
-        if end > start:
-            _write_file(sp, t[:start] + replacement + t[end:])
+        t_new = _make_switcher_panel_resident(t)
+        if "andy-switcher-instant-v5" not in t_new:
+            m_old = re.search(r"[ \t]*// andy-switcher-instant-v[34]\b", t_new)
+            if m_old:
+                m_st = re.search(r"Timer\s*\{\s*\n\s*id:\s*saveThumb\b", t_new[m_old.start():])
+                if m_st:
+                    brace = t_new.find("{", m_old.start() + m_st.start())
+                    depth = 0
+                    end = -1
+                    for i in range(brace, len(t_new)):
+                        if t_new[i] == "{":
+                            depth += 1
+                        elif t_new[i] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                end = i + 1
+                                break
+                    if end > m_old.start():
+                        t_new = t_new[: m_old.start()] + replacement + t_new[end:]
+            else:
+                m = re.search(r"[ \t]*ScreencopyView\s*\{", t_new)
+                if m:
+                    start = m.start()
+                    brace = t_new.find("{", start)
+                    depth = 0
+                    end = -1
+                    for i in range(brace, len(t_new)):
+                        if t_new[i] == "{":
+                            depth += 1
+                        elif t_new[i] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                end = i + 1
+                                break
+                    if end > start:
+                        t_new = t_new[:start] + replacement + t_new[end:]
+        if t_new != t:
+            _write_file(sp, t_new)
             _clear_qml_cache(rootfs)
             changed = True
     return changed

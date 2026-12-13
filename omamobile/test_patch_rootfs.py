@@ -394,7 +394,7 @@ class TestPatchRootfs(unittest.TestCase):
             self.assertIn("andy-audio-ringer-v1", qs)
             self.assertIn("omarchy-audio-output-volume", qs)
             sw = (root / "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml").read_text()
-            self.assertIn("andy-switcher-instant-v4", sw)
+            self.assertIn("andy-switcher-instant-v5", sw)
             self.assertNotIn("live: true", sw)
             self.assertTrue((root / "usr/bin/omamobile-call-watch.py").is_file())
             self.assertIn("andy-tile-state-jq-v1", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())
