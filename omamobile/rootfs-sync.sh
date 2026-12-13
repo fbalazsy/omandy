@@ -51,9 +51,16 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             ${DEVICE_DIR:+"$DEVICE_DIR/bar-cutout.json"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/screen-corners.json"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/lenses.toml"} \
+            "$PROFILE_DIR/overlay/hyprmorph.so" \
+            "$PROFILE_DIR/overlay/omaphone" \
+            "$PROFILE_DIR/overlay/Hyprland" \
+            "$PROFILE_DIR/overlay/libQt6Quick.so.6.12.1" \
             /system_ext/etc/andy/libandy_kgsl_egl.so \
             /system_ext/etc/andy/andy_drv_video.so \
             /system_ext/etc/andy/hyprmorph.so \
+            /system_ext/etc/andy/omaphone \
+            /system_ext/etc/andy/Hyprland \
+            /system_ext/etc/andy/libQt6Quick.so.6.12.1 \
             /system_ext/bin/andy \
             /system_ext/bin/andy-app-window \
             /system_ext/bin/andy-session \
@@ -90,9 +97,39 @@ if [[ -f /system_ext/etc/andy/andy_drv_video.so ]]; then
     cp -f /system_ext/etc/andy/andy_drv_video.so "$ROOTFS/usr/lib/dri/andy_drv_video.so"
     chmod 0755 "$ROOTFS/usr/lib/dri/andy_drv_video.so"
 fi
-if [[ -f /system_ext/etc/andy/hyprmorph.so ]]; then
-    cp -f /system_ext/etc/andy/hyprmorph.so "$ROOTFS/usr/local/lib/hyprmorph.so"
+_overlay_src() {
+    local name="$1"
+    if [[ -f "$PROFILE_DIR/overlay/$name" ]]; then
+        printf '%s\n' "$PROFILE_DIR/overlay/$name"
+    elif [[ -f "/system_ext/etc/andy/$name" ]]; then
+        printf '%s\n' "/system_ext/etc/andy/$name"
+    fi
+}
+_OV_HYPRMORPH="$(_overlay_src hyprmorph.so)"
+if [[ -n "$_OV_HYPRMORPH" ]]; then
+    cp -f "$_OV_HYPRMORPH" "$ROOTFS/usr/local/lib/hyprmorph.so"
     chmod 0755 "$ROOTFS/usr/local/lib/hyprmorph.so"
+fi
+_OV_OMAPHONE="$(_overlay_src omaphone)"
+if [[ -n "$_OV_OMAPHONE" ]]; then
+    cp -f "$_OV_OMAPHONE" "$ROOTFS/usr/local/bin/omaphone.new"
+    chmod 0755 "$ROOTFS/usr/local/bin/omaphone.new"
+    mv -f "$ROOTFS/usr/local/bin/omaphone.new" "$ROOTFS/usr/local/bin/omaphone"
+fi
+_OV_HYPRLAND="$(_overlay_src Hyprland)"
+if [[ -n "$_OV_HYPRLAND" && -x "$ROOTFS/usr/bin/Hyprland" ]]; then
+    # Only overlay the patched Hyprland 0.57.0 binary when the installed package matches 0.57.0.
+    if grep -q "0aa6745f705f2c4b0a5004eb019ef76e5bbdb426" "$ROOTFS/usr/bin/Hyprland" 2>/dev/null; then
+        cp -f "$_OV_HYPRLAND" "$ROOTFS/usr/bin/Hyprland.new"
+        chmod 0755 "$ROOTFS/usr/bin/Hyprland.new"
+        mv -f "$ROOTFS/usr/bin/Hyprland.new" "$ROOTFS/usr/bin/Hyprland"
+    fi
+fi
+_OV_QT6QUICK="$(_overlay_src libQt6Quick.so.6.12.1)"
+if [[ -n "$_OV_QT6QUICK" && -f "$ROOTFS/usr/lib/libQt6Quick.so.6.12.1" ]]; then
+    cp -f "$_OV_QT6QUICK" "$ROOTFS/usr/lib/libQt6Quick.so.6.12.1.new"
+    chmod 0755 "$ROOTFS/usr/lib/libQt6Quick.so.6.12.1.new"
+    mv -f "$ROOTFS/usr/lib/libQt6Quick.so.6.12.1.new" "$ROOTFS/usr/lib/libQt6Quick.so.6.12.1"
 fi
 for sys_bin in andy andy-app-window andy-session andy-venus; do
     if [[ -x "/system_ext/bin/$sys_bin" ]]; then
@@ -151,7 +188,10 @@ GIO_USE_VFS=local
 GTK_USE_PORTAL=0
 MALLOC_ARENA_MAX=2
 MALLOC_MMAP_THRESHOLD_=131072
-MALLOC_TRIM_THRESHOLD_=131072
+MALLOC_TRIM_THRESHOLD_=65536
+MALLOC_CONF=narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0
+MESA_DISK_CACHE_SINGLE_FILE=1
+QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
@@ -175,7 +215,10 @@ GIO_USE_VFS=local
 GTK_USE_PORTAL=0
 MALLOC_ARENA_MAX=2
 MALLOC_MMAP_THRESHOLD_=131072
-MALLOC_TRIM_THRESHOLD_=131072
+MALLOC_TRIM_THRESHOLD_=65536
+MALLOC_CONF=narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0
+MESA_DISK_CACHE_SINGLE_FILE=1
+QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 else
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<'SHENV_EOF'
@@ -193,7 +236,10 @@ GIO_USE_VFS=local
 GTK_USE_PORTAL=0
 MALLOC_ARENA_MAX=2
 MALLOC_MMAP_THRESHOLD_=131072
-MALLOC_TRIM_THRESHOLD_=131072
+MALLOC_TRIM_THRESHOLD_=65536
+MALLOC_CONF=narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0
+MESA_DISK_CACHE_SINGLE_FILE=1
+QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 fi
 chmod 0644 "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf"

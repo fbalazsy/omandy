@@ -51,7 +51,9 @@ hl.env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "0")
 hl.env("GIO_USE_VFS", "local")
 hl.env("MALLOC_ARENA_MAX", "2")
 hl.env("MALLOC_MMAP_THRESHOLD_", "131072")
-hl.env("MALLOC_TRIM_THRESHOLD_", "131072")
+hl.env("MALLOC_TRIM_THRESHOLD_", "65536")
+hl.env("MESA_DISK_CACHE_SINGLE_FILE", "1")
+hl.env("QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL", "-1")
 
 if path_exists("/dev/dri/renderD128") then
   hl.env("QSG_RHI_BACKEND", "vulkan")

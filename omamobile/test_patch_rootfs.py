@@ -1486,6 +1486,105 @@ Item {
         )
         self.assertEqual(res.stdout, "unset|wayland|hello")
 
+    def test_session_and_shell_hygiene_and_firefox_v4(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "usr/share/applications").mkdir(parents=True)
+            (root / "usr/lib/firefox/defaults/pref").mkdir(parents=True)
+            _write(
+                root,
+                "usr/bin/omarchy-launch-shell",
+                (
+                    "#!/bin/bash\n"
+                    "run_shell() {\n"
+                    "  local startup_background\n"
+                    "  local -a device_env=()\n"
+                    '  startup_background=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null)\n'
+                    "  mapfile -d '' -t device_env < <(shell_env)\n"
+                    '  env "${device_env[@]}" \\\n'
+                    '    OMARCHY_STARTUP_BACKGROUND="$startup_background" QS_DISABLE_FILE_WATCHER=1 QS_NO_RELOAD_POPUP=1 \\\n'
+                    '    systemd-cat -t omarchy-shell -- quickshell -n -p "$OMARCHY_PATH/shell" &\n'
+                    "}\n\n"
+                    "compositor_alive() {\n"
+                    "  return 0\n"
+                    "}\n"
+                ),
+            )
+            _write(
+                root,
+                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml",
+                (
+                    "BorderSurface {\n"
+                    "  id: root\n"
+                    "  property bool longPress: false\n"
+                    "  TapHandler {\n"
+                    "    id: touch\n"
+                    "      onTapped: root.clicked()\n"
+                    "      // Handling longPressed is what stops the release from also tapping.\n"
+                    "      onLongPressed: if (root.details || root.longPress) root.detailsRequested()\n"
+                    "  }\n"
+                    "}\n"
+                ),
+            )
+            _write(
+                root,
+                "usr/share/omarchy/shell/plugins/notifications/Toast.qml",
+                (
+                    "Item {\n"
+                    "  id: card\n"
+                    "  property real swipeOffset: 0\n"
+                    "  readonly property bool ticking: Number(row.duration || 0) > 0 && !paused && !replyOpen\n"
+                    "}\n"
+                ),
+            )
+            _write(
+                root,
+                "usr/share/omarchy/shell/Commons/Style.qml",
+                (
+                    "Singleton {\n"
+                    "  id: root\n"
+                    "  property bool reduceMotion: false\n"
+                    '  function check(text) { root.reduceMotion = JSON.parse(text || "{}").bool === false }\n'
+                    "}\n"
+                ),
+            )
+
+            self.assertTrue(MOD.patch_firefox_and_launchers(root))
+            self.assertTrue(MOD.patch_session_and_shell_hygiene(root))
+
+            ff_cfg = (root / "usr/lib/firefox/andy.cfg").read_text()
+            self.assertIn("andy-ff-v4", ff_cfg)
+            self.assertIn("browser.tabs.unloadOnLowMemory", ff_cfg)
+            self.assertIn("apz.gtk.kinetic_scroll.enabled", ff_cfg)
+            self.assertIn("min-width: 0 !important", ff_cfg)
+
+            term = (root / "usr/share/applications/org.omarchy.terminal.desktop").read_text()
+            self.assertIn("StartupWMClass=org.omarchy.terminal", term)
+
+            ls_txt = (root / "usr/bin/omarchy-launch-shell").read_text()
+            self.assertIn("prune_quickshell_runtime", ls_txt)
+            self.assertIn("--no-detailed-logs", ls_txt)
+            self.assertIn("MALLOC_CONF=", ls_txt)
+
+            tile_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml").read_text()
+            self.assertIn("property bool touchSpent: false", tile_txt)
+            self.assertIn("if (!root.touchSpent) root.clicked()", tile_txt)
+            self.assertEqual(tile_txt.count("{"), tile_txt.count("}"))
+
+            toast_txt = (root / "usr/share/omarchy/shell/plugins/notifications/Toast.qml").read_text()
+            self.assertIn("readonly property bool fingerHeld: touchHold.active", toast_txt)
+            self.assertIn("&& !fingerHeld", toast_txt)
+            self.assertEqual(toast_txt.count("{"), toast_txt.count("}"))
+
+            style_txt = (root / "usr/share/omarchy/shell/Commons/Style.qml").read_text()
+            self.assertIn("readonly property bool softwareRenderer:", style_txt)
+            self.assertIn("root.hyprAnimationsDisabled =", style_txt)
+            self.assertEqual(style_txt.count("{"), style_txt.count("}"))
+
+            # Strict idempotence on second pass
+            self.assertFalse(MOD.patch_firefox_and_launchers(root))
+            self.assertFalse(MOD.patch_session_and_shell_hygiene(root))
+
 
 if __name__ == "__main__":
     unittest.main()

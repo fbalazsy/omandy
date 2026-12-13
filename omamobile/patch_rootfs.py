@@ -2548,17 +2548,38 @@ def patch_theme_switching(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
 
 FIREFOX_AUTOCONFIG_JS = """pref("general.config.filename", "andy.cfg");
 pref("general.config.obscure_value", 0);
+pref("general.config.sandbox_enabled", false);
 """
 
-FIREFOX_ANDY_CFG = """// andy-ff-v3: mobile layout fit (~584 CSS px on 1080px display) + Wayland touch & OSK
+FIREFOX_ANDY_CFG = """// andy-ff-v4: mobile layout fit (~584 CSS px on 1080px display), Wayland touch/OSK, and phone power/memory defaults
 defaultPref("layout.css.devPixelsPerPx", "1.85");
 defaultPref("browser.uidensity", 1);
 defaultPref("browser.tabs.inTitlebar", 0);
 defaultPref("apz.allow_zooming", true);
+defaultPref("apz.gtk.kinetic_scroll.enabled", true);
 defaultPref("dom.w3c_touch_events.enabled", 1);
 defaultPref("ui.touch.enabled", true);
 defaultPref("ui.osk.enabled", true);
 defaultPref("widget.wayland.vsync.enabled", true);
+defaultPref("browser.tabs.unloadOnLowMemory", true);
+defaultPref("browser.tabs.min_inactive_duration_before_unload", 60000);
+defaultPref("dom.ipc.processPrelaunch.enabled", false);
+defaultPref("browser.newtab.preload", false);
+defaultPref("network.dns.disablePrefetch", true);
+defaultPref("network.predictor.enabled", false);
+defaultPref("network.prefetch-next", false);
+defaultPref("browser.sessionstore.interval", 60000);
+try {
+  if (typeof Components !== "undefined" && Components.classes && Components.interfaces) {
+    const sss = Components.classes["@mozilla.org/content/style-sheet-service;1"].getService(Components.interfaces.nsIStyleSheetService);
+    const ios = Components.classes["@mozilla.org/network/io-service;1"].getService(Components.interfaces.nsIIOService);
+    const css = '@-moz-document url("chrome://browser/content/browser.xhtml") { #navigator-toolbox, #nav-bar, #TabsToolbar, #urlbar-container, #urlbar { min-width: 0 !important; } }';
+    const uri = ios.newURI("data:text/css;charset=utf-8," + encodeURIComponent(css));
+    if (!sss.sheetRegistered(uri, sss.USER_SHEET)) {
+      sss.loadAndRegisterSheet(uri, sss.USER_SHEET);
+    }
+  }
+} catch (_err) {}
 """
 
 WEBAPP_FALLBACK_SNIPPET = """# andy-firefox-webapp-fallback-v3
@@ -2620,7 +2641,7 @@ def patch_firefox_and_launchers(rootfs: pathlib.Path) -> bool:
     changed = False
     ff_dir = rootfs / "usr/lib/firefox"
     ff_cfg = ff_dir / "andy.cfg"
-    if ff_dir.is_dir() and (not ff_cfg.is_file() or "andy-ff-v3" not in ff_cfg.read_text(encoding="utf-8", errors="ignore")):
+    if ff_dir.is_dir() and (not ff_cfg.is_file() or "andy-ff-v4" not in ff_cfg.read_text(encoding="utf-8", errors="ignore")):
         _write_file(ff_dir / "defaults/pref/autoconfig.js", FIREFOX_AUTOCONFIG_JS, 0o644)
         _write_file(ff_cfg, FIREFOX_ANDY_CFG, 0o644)
         (ff_dir / "distribution/policies.json").unlink(missing_ok=True)
@@ -6012,6 +6033,192 @@ function resolveScrollAnchor(prevEntries, nextEntries, anchorIndex, subOffset) {
     return changed
 
 
+def patch_session_and_shell_hygiene(rootfs: pathlib.Path) -> bool:
+    """Apply session, shell-launch, Tile long-press, Toast touch-hold, and software reduceMotion hygiene."""
+    changed = False
+
+    # 1. Terminal desktop entry for StartupWMClass matching (`omamobile#1394`)
+    apps_dir = rootfs / "usr/share/applications"
+    if apps_dir.is_dir():
+        term_desktop = apps_dir / "org.omarchy.terminal.desktop"
+        term_content = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Terminal\n"
+            "Icon=foot\n"
+            "Exec=xdg-terminal-exec\n"
+            "NoDisplay=true\n"
+            "StartupWMClass=org.omarchy.terminal\n"
+        )
+        if not term_desktop.is_file() or term_desktop.read_text(encoding="utf-8", errors="ignore") != term_content:
+            _write_file(term_desktop, term_content, 0o644)
+            changed = True
+
+    # 2. Shell launch memory & tmpfs log hygiene (`omamobile#1395`):
+    #    --no-detailed-logs + default MALLOC_CONF + prune stale quickshell/by-id dirs.
+    launch_shell = rootfs / "usr/bin/omarchy-launch-shell"
+    if _is_regular_file(launch_shell):
+        t = launch_shell.read_text(encoding="utf-8", errors="ignore")
+        orig = t
+        if "prune_quickshell_runtime" not in t and "run_shell() {" in t:
+            t = t.replace(
+                '  local -a device_env=()\n  startup_background=',
+                '  local -a device_env=()\n  prune_quickshell_runtime\n  startup_background=',
+                1,
+            )
+            t = t.replace(
+                '  env "${device_env[@]}" \\\n',
+                '  env \\\n    MALLOC_CONF="${MALLOC_CONF:-narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0}" \\\n    "${device_env[@]}" \\\n',
+                1,
+            )
+            t = t.replace(
+                'quickshell -n -p "$OMARCHY_PATH/shell"',
+                'quickshell --no-detailed-logs -n -p "$OMARCHY_PATH/shell"',
+                1,
+            )
+            prune_fn = """
+prune_quickshell_runtime() {
+  local runtime=${XDG_RUNTIME_DIR:-}
+  [[ -n $runtime ]] || return 0
+  local by_id="$runtime/quickshell/by-id"
+  local by_pid="$runtime/quickshell/by-pid"
+  [[ -d $by_id && ! -L $by_id ]] || return 0
+  local by_id_real
+  by_id_real=$(readlink -f -- "$by_id" 2>/dev/null) || return 0
+  local -A live=()
+  local link pid target id entry
+  if [[ -d $by_pid && ! -L $by_pid ]]; then
+    for link in "$by_pid"/*; do
+      [[ -L $link ]] || continue
+      pid=${link##*/}
+      if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+        target=$(readlink -f -- "$link" 2>/dev/null) || continue
+        if [[ $target == "$by_id_real/"* ]]; then
+          id=${target#"$by_id_real/"}
+          [[ $id != */* ]] && live["$id"]=1
+        fi
+      elif [[ $pid =~ ^[0-9]+$ ]]; then
+        rm -f -- "$link" 2>/dev/null || true
+      fi
+    done
+  fi
+  for entry in "$by_id"/*; do
+    [[ -d $entry && ! -L $entry ]] || continue
+    id=${entry##*/}
+    [[ -n ${live[$id]:-} ]] && continue
+    rm -rf -- "$entry" 2>/dev/null || true
+  done
+  return 0
+}
+"""
+            anchor = "\ncompositor_alive() {"
+            if anchor in t:
+                t = t.replace(anchor, prune_fn + anchor, 1)
+        if t != orig:
+            _write_file(launch_shell, t, 0o755)
+            changed = True
+
+    # 3. QuickSettings Tile.qml touchSpent long-press release guard (`omamobile#1399`)
+    for rel in (
+        "usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml",
+        "home/andy/.config/omarchy/plugins/omamobile.quicksettings/Tile.qml",
+    ):
+        tp = rootfs / rel
+        if not tp.is_file():
+            continue
+        t = tp.read_text(encoding="utf-8", errors="ignore")
+        if "property bool touchSpent:" in t:
+            continue
+        orig = t
+        t = t.replace(
+            "  property bool longPress: false\n",
+            "  property bool longPress: false\n  property bool touchSpent: false\n",
+            1,
+        )
+        t = t.replace(
+            "      onTapped: root.clicked()\n      // Handling longPressed is what stops the release from also tapping.\n      onLongPressed: if (root.details || root.longPress) root.detailsRequested()\n",
+            (
+                "      onPressedChanged: if (!pressed) Qt.callLater(function() { if (!touch.pressed) root.touchSpent = false })\n"
+                "      onTapped: if (!root.touchSpent) root.clicked()\n"
+                "      // Handling longPressed is what stops the release from also tapping.\n"
+                "      onLongPressed: {\n"
+                "        if (!root.details && !root.longPress) return\n"
+                "        root.touchSpent = true\n"
+                "        root.detailsRequested()\n"
+                "      }\n"
+            ),
+            1,
+        )
+        if t != orig:
+            _write_file(tp, t)
+            changed = True
+
+    # 4. Notifications Toast.qml touch-hold auto-dismiss pause (`omamobile#1408`)
+    for rel in ("usr/share/omarchy/shell/plugins/notifications/Toast.qml",):
+        tp = rootfs / rel
+        if not tp.is_file():
+            continue
+        t = tp.read_text(encoding="utf-8", errors="ignore")
+        if "readonly property bool fingerHeld:" in t:
+            continue
+        orig = t
+        if "  property real swipeOffset: 0\n" in t:
+            t = t.replace(
+                "  property real swipeOffset: 0\n",
+                (
+                    "  property real swipeOffset: 0\n"
+                    "  readonly property bool fingerHeld: touchHold.active\n"
+                    "  Item {\n"
+                    "    anchors.fill: parent\n"
+                    "    z: 100\n"
+                    "    PointHandler {\n"
+                    "      id: touchHold\n"
+                    "      target: null\n"
+                    "      enabled: !card.place.hidden && !card.place.leaving\n"
+                    "      acceptedDevices: PointerDevice.TouchScreen\n"
+                    "    }\n"
+                    "  }\n"
+                ),
+                1,
+            )
+        t = t.replace(
+            "readonly property bool ticking: Number(row.duration || 0) > 0 && !paused && !replyOpen",
+            "readonly property bool ticking: Number(row.duration || 0) > 0 && !paused && !replyOpen && !fingerHeld",
+            1,
+        )
+        if t != orig:
+            _write_file(tp, t)
+            changed = True
+
+    # 5. Commons/Style.qml software-renderer reduceMotion default (`omamobile#1408`)
+    style_qml = rootfs / "usr/share/omarchy/shell/Commons/Style.qml"
+    if style_qml.is_file():
+        t = style_qml.read_text(encoding="utf-8", errors="ignore")
+        if "readonly property bool softwareRenderer:" not in t:
+            orig = t
+            old_rm = "  property bool reduceMotion: false\n"
+            new_rm = (
+                "  readonly property bool softwareRenderer:\n"
+                '    String(Quickshell.env("QT_QUICK_BACKEND") || "").replace(/^\\s+|\\s+$/g, "").toLowerCase() === "software"\n'
+                "  property bool hyprAnimationsDisabled: false\n"
+                "  property bool reduceMotion: hyprAnimationsDisabled || softwareRenderer\n"
+            )
+            if old_rm in t:
+                t = t.replace(old_rm, new_rm, 1)
+                t = t.replace(
+                    'root.reduceMotion = JSON.parse(text || "{}").bool === false',
+                    'root.hyprAnimationsDisabled = JSON.parse(text || "{}").bool === false',
+                    1,
+                )
+            if t != orig:
+                _write_file(style_qml, t)
+                changed = True
+
+    if changed:
+        _clear_qml_cache(rootfs)
+    return changed
+
+
 def patch_touch_gestures(rootfs: pathlib.Path) -> bool:
     """Install fluid mobile swipe gestures across Home Bar, Switcher, Back, Bar, QuickSettings, Home, Toasts & Lock."""
     c1 = _install_gesture_links(rootfs)
@@ -6071,6 +6278,7 @@ def patch_all(
         "screen_corners_qml": patch_screen_corners_qml(rootfs, bottom_inset=bottom_inset),
         "upstream_shell_fixes": patch_upstream_shell_fixes(rootfs),
         "touch_gestures": patch_touch_gestures(rootfs),
+        "session_and_shell_hygiene": patch_session_and_shell_hygiene(rootfs),
     }
 
 
