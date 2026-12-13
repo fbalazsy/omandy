@@ -942,8 +942,8 @@ def patch_inproc_ipc(rootfs: pathlib.Path) -> bool:
                 'Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })"])',
                 'Hyprland.dispatch("hl.dsp.window.close({ window = \\"address:" + left[i].address + "\\" })")',
             )
-            t = t.replace("highlightMoveDuration: 180", "highlightMoveDuration: 100\n      cacheBuffer: 0")
-            t = t.replace("cacheBuffer: Math.max(400, width * 2)", "cacheBuffer: 0")
+            t = t.replace("highlightMoveDuration: 180", "highlightMoveDuration: 100\n      cacheBuffer: Math.max(4000, width * 8)")
+            t = t.replace("cacheBuffer: Math.max(400, width * 2)", "cacheBuffer: Math.max(4000, width * 8)")
             t = t.replace(
                 "captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null",
                 "captureSource: root.opened && !root.closingAll && !card.closing && Math.abs(slot.index - cards.currentIndex) <= 1 ? slot.modelData : null",
@@ -1807,10 +1807,30 @@ def patch_quicksettings_qml(rootfs: pathlib.Path) -> bool:
 
 def _make_switcher_panel_resident(text: str) -> str:
     """Keep Switcher PanelWindow mapped off-screen with empty input mask when closed (0 ms open, resident GPU textures)."""
-    if "andy-switcher-resident-v2" in text:
+    if "andy-switcher-resident-v3" in text:
         return text
+    if "andy-switcher-resident-v2" in text:
+        t_up = text.replace("andy-switcher-resident-v2", "andy-switcher-resident-v3")
+        t_up = t_up.replace(
+            "      id: switcherSheet\n",
+            '      id: switcherSheet\n',
+        )
+        nudge_anchor = "    Item {\n      id: switcherSheet\n"
+        nudge_rect = (
+            "    // 1x1 sub-perceptible compositor nudge: commits 1 frame when a background capture\n"
+            "    // is armed so Hyprland runs onOutputCommit() even for 100% static apps (0 FPS idle).\n"
+            "    Rectangle {\n"
+            "      width: 1\n"
+            "      height: 1\n"
+            '      color: "#000000"\n'
+            "      opacity: (root.captureNudge % 2 === 1) ? 0.004 : 0.0\n"
+            "    }\n\n"
+        )
+        if nudge_anchor in t_up and "root.captureNudge" not in t_up:
+            t_up = t_up.replace(nudge_anchor, nudge_rect + nudge_anchor, 1)
+        return t_up
     if "andy-switcher-resident-v1" in text:
-        t_up = text.replace("andy-switcher-resident-v1", "andy-switcher-resident-v2")
+        t_up = text.replace("andy-switcher-resident-v1", "andy-switcher-resident-v3")
         t_up = t_up.replace(
             "  anchors.fill: parent\n      opacity: root.opened ? 1 : 0",
             "  width: parent.width\n      height: parent.height\n      y: root.opened ? 0 : parent.height + 4",
@@ -1819,6 +1839,17 @@ def _make_switcher_panel_resident(text: str) -> str:
             "  anchors.fill: parent\n  opacity: root.opened ? 1 : 0",
             "  width: parent.width\n  height: parent.height\n  y: root.opened ? 0 : parent.height + 4",
         )
+        nudge_anchor = "    Item {\n      id: switcherSheet\n"
+        nudge_rect = (
+            "    Rectangle {\n"
+            "      width: 1\n"
+            "      height: 1\n"
+            '      color: "#000000"\n'
+            "      opacity: (root.captureNudge % 2 === 1) ? 0.004 : 0.0\n"
+            "    }\n\n"
+        )
+        if nudge_anchor in t_up and "root.captureNudge" not in t_up:
+            t_up = t_up.replace(nudge_anchor, nudge_rect + nudge_anchor, 1)
         return t_up
     m = re.search(
         r"([ \t]*PanelWindow\s*\{\s*\n\s*id:\s*overlay\s*\n\s*\n\s*)visible:\s*root\.opened\n(.*?\n)([ \t]*)onVisibleChanged:\s*if\s*\(visible\)\s*cards\.centreOn\(0\)\s*\n",
@@ -1847,7 +1878,7 @@ def _make_switcher_panel_resident(text: str) -> str:
     indent = m.group(3)
     new_header = (
         m.group(1)
-        + "// andy-switcher-resident-v2: keep layer surface + Vulkan swapchain + ScreencopyView\n"
+        + "// andy-switcher-resident-v3: keep layer surface + Vulkan swapchain + ScreencopyView\n"
         + f"{indent}// GPU textures mapped off-screen (identical to Launcher.qml) so pre-capture runs at opacity 1.\n"
         + f"{indent}visible: true\n"
         + f"{indent}mask: Region {{ item: root.opened ? switcherSheet : null }}\n"
@@ -1855,6 +1886,12 @@ def _make_switcher_panel_resident(text: str) -> str:
         + f"{indent}Connections {{\n"
         + f"{indent}  target: root\n"
         + f"{indent}  function onOpenedChanged() {{ if (root.opened) cards.centreOn(0) }}\n"
+        + f"{indent}}}\n\n"
+        + f"{indent}Rectangle {{\n"
+        + f"{indent}  width: 1\n"
+        + f"{indent}  height: 1\n"
+        + f'{indent}  color: "#000000"\n'
+        + f"{indent}  opacity: (root.captureNudge % 2 === 1) ? 0.004 : 0.0\n"
         + f"{indent}}}\n\n"
         + f"{indent}Item {{\n"
         + f"{indent}  id: switcherSheet\n"
@@ -1868,13 +1905,116 @@ def _make_switcher_panel_resident(text: str) -> str:
     return text[: m.start()] + new_header + body + closing + text[pw_end:]
 
 
+def _stabilize_switcher_model(text: str) -> str:
+    """Back Switcher ListView with an incremental ListModel so opening/closing apps keeps existing GPU textures."""
+    t = text.replace("cacheBuffer: 0", "cacheBuffer: Math.max(4000, width * 8)")
+    if "property int captureNudge: 0" not in t and "  property bool opened: false\n" in t:
+        t = t.replace(
+            "  property bool opened: false\n",
+            "  property bool opened: false\n  property int captureNudge: 0\n",
+            1,
+        )
+    if "andy-switcher-stable-model-v1" in t:
+        return t
+    windows_anchor = (
+        "  readonly property var windows: {\n"
+        "    var list = ToplevelManager.toplevels.values.slice()\n"
+        "    list.reverse()\n"
+        "    return list\n"
+        "  }"
+    )
+    model_block = (
+        windows_anchor
+        + """
+
+  // andy-switcher-stable-model-v1: incremental ListModel so opening/closing another window
+  // never destroys existing card delegates or their pre-captured ScreencopyView GPU textures.
+  property int _winSeq: 0
+  property var _winById: ({})
+  property var _winKeys: []
+  property var _winObjs: []
+  ListModel { id: windowModel }
+
+  function _idForToplevel(tl) {
+    if (!tl) return 0
+    var idx = _winObjs.indexOf(tl)
+    if (idx >= 0) return _winKeys[idx]
+    var id = ++_winSeq
+    _winObjs.push(tl)
+    _winKeys.push(id)
+    _winById[id] = tl
+    return id
+  }
+
+  function toplevelForId(id) {
+    return _winById[id] || null
+  }
+
+  function syncWindowModel() {
+    var list = root.windows || []
+    var desiredIds = []
+    for (var i = 0; i < list.length; i++) desiredIds.push(_idForToplevel(list[i]))
+
+    for (var r = windowModel.count - 1; r >= 0; r--) {
+      var curId = windowModel.get(r).winId
+      if (desiredIds.indexOf(curId) < 0) windowModel.remove(r)
+    }
+
+    for (var j = 0; j < desiredIds.length; j++) {
+      var wantId = desiredIds[j]
+      var found = -1
+      for (var k = j; k < windowModel.count; k++) {
+        if (windowModel.get(k).winId === wantId) { found = k; break }
+      }
+      if (found < 0) windowModel.insert(j, { winId: wantId })
+      else if (found !== j) windowModel.move(found, j, 1)
+    }
+
+    for (var p = _winObjs.length - 1; p >= 0; p--) {
+      if (desiredIds.indexOf(_winKeys[p]) < 0) {
+        delete _winById[_winKeys[p]]
+        _winObjs.splice(p, 1)
+        _winKeys.splice(p, 1)
+      }
+    }
+  }
+
+  onWindowsChanged: syncWindowModel()
+  Component.onCompleted: syncWindowModel()"""
+    )
+    if (
+        windows_anchor in t
+        and "      model: root.windows\n" in t
+        and "        required property var modelData\n" in t
+    ):
+        t = t.replace(windows_anchor, model_block, 1)
+        t = t.replace("      model: root.windows\n", "      model: windowModel\n", 1)
+        t = t.replace(
+            "        required property var modelData\n",
+            "        required property int winId\n        readonly property var modelData: root.toplevelForId(winId)\n",
+            1,
+        )
+    return t
+
+
 def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
-    """Keep resident PanelWindow + pre-captured one-shot ScreencopyView GPU textures in Switcher.qml."""
+    """Keep resident PanelWindow + ping-pong self-recovering ScreencopyView GPU textures in Switcher.qml."""
     changed = False
-    replacement = """          // andy-switcher-instant-v5
-          property int thumbVersion: 0
-          readonly property string thumbKey: (root.addressOf(slot.modelData) || String(slot.modelData ? slot.modelData.appId : "win")).replace(/[^A-Za-z0-9._-]/g, "_")
-          readonly property string thumbFile: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omamobile-switcher-" + thumbKey + ".jpg"
+    replacement = """          // andy-switcher-instant-v8
+          // Ping-pong double ScreencopyView (`live: false`, 0 FPS idle):
+          // - `activeSlot` (0 = A, 1 = B) keeps the previous captured GPU texture visible on frame 0
+          //   while the inactive slot creates a brand-new HyprlandScreencopyContext (`null` -> toplevel).
+          // - A fresh context forces `ignore_damage = 1` on its first frame (immediate ~8 ms copy even
+          //   for static/inactive-workspace apps) AND automatically recovers when Hyprland rejects an
+          //   early capture during window launch/resize (which otherwise kills ScreencopyView forever).
+          // - `nudgeCommit` commits 1 single 1x1 frame on `overlay` after arming a background capture so
+          //   Hyprland runs `onOutputCommit()` immediately even for 100% static apps (e.g. `foot`).
+          property int activeSlot: 0
+          property var sourceA: null
+          property var sourceB: null
+          property int pendingSlot: -1
+          property int retryCount: 0
+          readonly property bool hasAnyPreview: previewA.hasContent || previewB.hasContent
           readonly property string fallbackIconSource: {
             var id = slot.modelData ? String(slot.modelData.appId || "") : ""
             if (!id) return ""
@@ -1885,74 +2025,176 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
             return "image://icon/" + icon
           }
 
+          function requestFreshCapture(isRetry) {
+            if (root.closingAll || card.closing || !slot.modelData) return
+            if (!isRetry) retryCount = 0
+            var back = (activeSlot === 0 && previewA.hasContent) ? 1
+                     : (activeSlot === 1 && previewB.hasContent) ? 0
+                     : (pendingSlot === 0 ? 1 : 0)
+            pendingSlot = back
+            if (back === 0) {
+              sourceA = null
+              Qt.callLater(function() {
+                if (!root.closingAll && !card.closing && slot.modelData && card.pendingSlot === 0) {
+                  card.sourceA = slot.modelData
+                  if (!root.opened) nudgeCommit.restart()
+                }
+              })
+            } else {
+              sourceB = null
+              Qt.callLater(function() {
+                if (!root.closingAll && !card.closing && slot.modelData && card.pendingSlot === 1) {
+                  card.sourceB = slot.modelData
+                  if (!root.opened) nudgeCommit.restart()
+                }
+              })
+            }
+            if (!hasAnyPreview && retryCount < 4) captureRetry.restart()
+          }
+
+          function onSlotCaptured(which) {
+            captureRetry.stop()
+            nudgeCommit.stop()
+            retryCount = 0
+            activeSlot = which
+            if (pendingSlot === which) pendingSlot = -1
+            Qt.callLater(function() {
+              if (card.activeSlot === 0 && previewA.hasContent) card.sourceB = null
+              else if (card.activeSlot === 1 && previewB.hasContent) card.sourceA = null
+            })
+          }
+
+          function releaseAll() {
+            initialWarmup.stop()
+            settleCapture.stop()
+            titleRefresh.stop()
+            activateRefresh.stop()
+            nudgeCommit.stop()
+            captureRetry.stop()
+            pendingSlot = -1
+            sourceA = null
+            sourceB = null
+          }
+
+          Component.onCompleted: {
+            if (slot.modelData) {
+              if (root.opened) requestFreshCapture(false)
+              else { initialWarmup.restart(); settleCapture.restart() }
+            }
+          }
+          onClosingChanged: if (closing) releaseAll()
+
           Image {
             anchors.centerIn: parent
             width: Style.space(64)
             height: Style.space(64)
             sourceSize: Qt.size(width, height)
             source: card.fallbackIconSource
-            visible: source !== "" && thumbImg.status !== Image.Ready && !preview.hasContent
+            visible: source !== "" && !card.hasAnyPreview
             opacity: 0.7
           }
 
-          Image {
-            id: thumbImg
+          ScreencopyView {
+            id: previewA
             anchors.fill: parent
             anchors.margins: card.border.width
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            cache: true
-            source: card.thumbFile ? ("file://" + card.thumbFile + (card.thumbVersion > 0 ? ("?v=" + card.thumbVersion) : "")) : ""
-            visible: status === Image.Ready && !preview.hasContent
+            captureSource: !root.closingAll && !card.closing ? card.sourceA : null
+            live: false
+            z: card.activeSlot === 0 ? 2 : 1
+            opacity: hasContent && (card.activeSlot === 0 || !previewB.hasContent) ? 1 : 0
+            onHasContentChanged: if (hasContent) card.onSlotCaptured(0)
           }
 
           ScreencopyView {
-            id: preview
+            id: previewB
             anchors.fill: parent
             anchors.margins: card.border.width
-            // Keep captureSource resident with live:false (0 FPS when closed) so the pre-captured
-            // GPU texture displays at 0 ms on frame 1 when Switcher opens, then refreshes in-place.
-            captureSource: !root.closingAll && !card.closing ? slot.modelData : null
+            captureSource: !root.closingAll && !card.closing ? card.sourceB : null
             live: false
-            opacity: hasContent ? 1 : 0
-            Component.onCompleted: if (captureSource) { Qt.callLater(captureFrame); initialCapture.restart() }
-            onCaptureSourceChanged: if (captureSource) { Qt.callLater(captureFrame); initialCapture.restart() }
-            onHasContentChanged: if (hasContent && root.opened) saveThumb.restart()
+            z: card.activeSlot === 1 ? 2 : 1
+            opacity: hasContent && (card.activeSlot === 1 || !previewA.hasContent) ? 1 : 0
+            onHasContentChanged: if (hasContent) card.onSlotCaptured(1)
+          }
+
+          // One-shot post-launch warmup (avoids 0x0/unmapped/OSK-resize race) + single settle capture
+          // so slower-starting Android apps replace any initial placeholder frame in VRAM.
+          Timer {
+            id: initialWarmup
+            interval: 350
+            onTriggered: card.requestFreshCapture(false)
           }
 
           Timer {
-            id: initialCapture
-            interval: 900
-            onTriggered: if (preview.captureSource && !root.opened) preview.captureFrame()
+            id: settleCapture
+            interval: 1400
+            onTriggered: if (!root.opened) card.requestFreshCapture(false)
+          }
+
+          Timer {
+            id: titleRefresh
+            interval: 400
+            onTriggered: if (!root.opened) card.requestFreshCapture(false)
+          }
+
+          Timer {
+            id: activateRefresh
+            interval: 150
+            onTriggered: if (!root.opened) card.requestFreshCapture(false)
+          }
+
+          // One-shot compositor commit nudge after arming a background capture so Hyprland's
+          // `onOutputCommit()` runs immediately even for 100% static apps (zero idle wakeups).
+          Timer {
+            id: nudgeCommit
+            interval: 50
+            onTriggered: if (!root.opened && card.pendingSlot >= 0) root.captureNudge += 1
+          }
+
+          // Bounded recovery backoff ONLY while `!hasAnyPreview` (stops immediately once captured).
+          Timer {
+            id: captureRetry
+            interval: 600 * Math.pow(2, card.retryCount)
+            onTriggered: {
+              if (card.hasAnyPreview || card.retryCount >= 4) return
+              card.retryCount += 1
+              card.requestFreshCapture(true)
+            }
           }
 
           Connections {
             target: slot.modelData
             ignoreUnknownSignals: true
             function onActivatedChanged() {
-              if (preview.captureSource && !root.opened) Qt.callLater(preview.captureFrame)
+              if (!root.opened && !initialWarmup.running) activateRefresh.restart()
+            }
+            function onTitleChanged() {
+              if (!root.opened) titleRefresh.restart()
             }
           }
 
           Connections {
-            target: root
-            function onOpenedChanged() {
-              if (root.opened && preview.captureSource && Math.abs(slot.index - cards.currentIndex) <= 1) preview.captureFrame()
+            target: Hyprland
+            function onActiveToplevelChanged() {
+              // Self-heal any card whose earlier capture was rejected while session-locked
+              // as soon as Hyprland restores window focus after unlock.
+              if (!root.opened && !card.hasAnyPreview && slot.modelData) {
+                card.requestFreshCapture(false)
+              }
             }
           }
 
-          Timer {
-            id: saveThumb
-            interval: 350
-            onTriggered: {
-              if (!root.opened || cards.moving || !preview.hasContent || !card.thumbFile) return
-              var w = Math.max(120, Math.round(card.width))
-              var h = Math.max(120, Math.round(card.height))
-              preview.grabToImage(function(res) {
-                if (res && card.thumbFile) {
-                  res.saveToFile(card.thumbFile)
+          Connections {
+            id: switcherOpenConn
+            target: root
+            function onClosingAllChanged() {
+              if (root.closingAll) card.releaseAll()
+            }
+            function onOpenedChanged() {
+              if (root.opened && !root.closingAll && !card.closing) {
+                if (!card.hasAnyPreview || Math.abs(slot.index - cards.currentIndex) <= 1) {
+                  card.requestFreshCapture(false)
                 }
-              }, Qt.size(w, h))
+              }
             }
           }"""
     for rel in SWITCHER_PATHS:
@@ -1961,10 +2203,14 @@ def patch_switcher_thumbnails(rootfs: pathlib.Path) -> bool:
             continue
         t = sp.read_text(encoding="utf-8")
         t_new = _make_switcher_panel_resident(t)
-        if "andy-switcher-instant-v5" not in t_new:
-            m_old = re.search(r"[ \t]*// andy-switcher-instant-v[34]\b", t_new)
+        t_new = _stabilize_switcher_model(t_new)
+        if "andy-switcher-instant-v8" not in t_new:
+            m_old = re.search(r"[ \t]*// andy-switcher-instant-v[34567]\b", t_new)
             if m_old:
-                m_st = re.search(r"Timer\s*\{\s*\n\s*id:\s*saveThumb\b", t_new[m_old.start():])
+                m_st = re.search(
+                    r"(?:Timer\s*\{\s*\n\s*id:\s*saveThumb\b|Connections\s*\{\s*\n\s*id:\s*switcherOpenConn\b)",
+                    t_new[m_old.start():],
+                )
                 if m_st:
                     brace = t_new.find("{", m_old.start() + m_st.start())
                     depth = 0
@@ -2546,14 +2792,19 @@ def patch_idle_timers(rootfs: pathlib.Path) -> bool:
         if not p.is_file():
             continue
         t = p.read_text(encoding="utf-8", errors="ignore")
+        orig_lb = t
         old1 = "    interval: 15000\n    repeat: true\n    running: battery.lit"
         old2 = "    interval: 60000\n    repeat: true\n    running: battery.lit"
         new = '    interval: 60000\n    repeat: true\n    running: battery.lit && Quickshell.env("ANDY_RUNTIME_DIR") === ""'
         if old1 in t and 'ANDY_RUNTIME_DIR' not in t:
-            _write_file(p, t.replace(old1, new, 1))
-            changed = True
+            t = t.replace(old1, new, 1)
         elif old2 in t and 'ANDY_RUNTIME_DIR' not in t:
-            _write_file(p, t.replace(old2, new, 1))
+            t = t.replace(old2, new, 1)
+        if 'Quickshell.env(' in t and not re.search(r'^import Quickshell$', t, flags=re.M):
+            if "import QtQuick\n" in t:
+                t = t.replace("import QtQuick\n", "import QtQuick\nimport Quickshell\n", 1)
+        if t != orig_lb:
+            _write_file(p, t)
             changed = True
 
     if changed:

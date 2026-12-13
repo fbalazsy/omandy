@@ -394,7 +394,9 @@ class TestPatchRootfs(unittest.TestCase):
             self.assertIn("andy-audio-ringer-v1", qs)
             self.assertIn("omarchy-audio-output-volume", qs)
             sw = (root / "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml").read_text()
-            self.assertIn("andy-switcher-instant-v5", sw)
+            self.assertIn("andy-switcher-instant-v8", sw)
+            self.assertIn("cacheBuffer: Math.max(4000, width * 8)", sw)
+            self.assertNotIn("cacheBuffer: 0", sw)
             self.assertNotIn("live: true", sw)
             self.assertTrue((root / "usr/bin/omamobile-call-watch.py").is_file())
             self.assertIn("andy-tile-state-jq-v1", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())
@@ -808,6 +810,85 @@ Item {
             self.assertIn("watchChanges: root.opened", qs_out)
             self.assertNotIn("interval: 3000", qs_out)
             self.assertFalse(MOD.patch_quicksettings_qml(root))
+
+    def test_switcher_v6_ping_pong_and_stable_model_upgrade_from_v5(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sw_src = """import QtQuick
+import Quickshell
+Item {
+  id: root
+  property bool opened: false
+  readonly property var windows: {
+    var list = ToplevelManager.toplevels.values.slice()
+    list.reverse()
+    return list
+  }
+  PanelWindow {
+    id: overlay
+
+    visible: root.opened
+    anchors { top: true; bottom: true; left: true; right: true }
+
+    onVisibleChanged: if (visible) cards.centreOn(0)
+
+    ListView {
+      id: cards
+      highlightMoveDuration: 180
+      model: root.windows
+      delegate: Item {
+        id: slot
+        required property var modelData
+        required property int index
+        Rectangle {
+          id: card
+          // andy-switcher-instant-v5
+          ScreencopyView { id: preview; live: false }
+          Timer {
+            id: saveThumb
+            interval: 350
+            onTriggered: {}
+          }
+          property bool closing: false
+        }
+      }
+    }
+  }
+}
+"""
+            sw = _write(root, "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml", sw_src)
+            lb = _write(
+                root,
+                "usr/share/omarchy/shell/plugins/lock/LockBattery.qml",
+                "import QtQuick\nimport Quickshell.Io\nItem {\n  Timer {\n    interval: 15000\n    repeat: true\n    running: battery.lit\n  }\n}\n",
+            )
+            self.assertTrue(MOD.patch_inproc_ipc(root))
+            self.assertTrue(MOD.patch_switcher_thumbnails(root))
+            self.assertTrue(MOD.patch_idle_timers(root))
+
+            out = sw.read_text(encoding="utf-8")
+            self.assertIn("andy-switcher-resident-v3", out)
+            self.assertIn("andy-switcher-stable-model-v1", out)
+            self.assertIn("andy-switcher-instant-v8", out)
+            self.assertIn("property int captureNudge: 0", out)
+            self.assertIn("nudgeCommit", out)
+            self.assertIn("onActiveToplevelChanged", out)
+            self.assertIn("model: windowModel", out)
+            self.assertIn("required property int winId", out)
+            self.assertIn("id: previewA", out)
+            self.assertIn("id: previewB", out)
+            self.assertIn("cacheBuffer: Math.max(4000, width * 8)", out)
+            self.assertNotIn("cacheBuffer: 0", out)
+            self.assertNotIn("saveThumb", out)
+            self.assertEqual(out.count("{"), out.count("}"), "Unbalanced braces in patched Switcher.qml")
+
+            lb_out = lb.read_text(encoding="utf-8")
+            self.assertIn("import Quickshell\n", lb_out)
+            self.assertIn('Quickshell.env("ANDY_RUNTIME_DIR") === ""', lb_out)
+
+            # Strict idempotence on second pass
+            self.assertFalse(MOD.patch_switcher_thumbnails(root))
+            self.assertFalse(MOD.patch_idle_timers(root))
 
 
 if __name__ == "__main__":
