@@ -198,6 +198,10 @@ PKGS=(
     omamobile/omamobile-omarchy
     omamobile/omamobile-owl-widgets
     omamobile/omamobile-shell
+    omamobile/omatel-agent
+    omamobile/omaphone
+    omamobile/omamessages
+    omamobile/omacam
 )
 
 # Filter out any optional package that might be temporarily absent in edge/stable repos
@@ -232,6 +236,14 @@ if [[ -x /usr/lib/omamobile-omarchy/lock-pam ]]; then
 fi
 ln -sfn /usr/bin/fakeroot-tcp /usr/local/bin/fakeroot
 CHROOT_PATCH_EOF
+
+if [[ "${ANDY_APPLY_UPSTREAM_PRS:-1}" == "1" && -f "$SCRIPT_DIR/upstream-prs.json" ]]; then
+    echo "=== [4b/6] Staging active upstream PRs (upstream-prs.json) ==="
+    sudo -E python3 "$SCRIPT_DIR/apply-upstream-prs.py" \
+        --manifest "$SCRIPT_DIR/upstream-prs.json" \
+        --rootfs "$ROOTFS" \
+        --cache-dir "$OUT_DIR/upstream-prs"
+fi
 
 echo "=== [5/6] Provisioning user 'andy' (10500:10500), Omarchy theme & omamobile-shell ricing ==="
 sudo chroot "$ROOTFS" /bin/bash -e <<'CHROOT_USER_EOF'

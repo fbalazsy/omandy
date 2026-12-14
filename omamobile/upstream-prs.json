@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "description": "Active upstream PRs actively used and tested by omandy on Android hardware. Applied by default during build-omamobile-rootfs.sh (ANDY_APPLY_UPSTREAM_PRS=1). Remove entries immediately once upstream merges them.",
+  "prs": [
+    {
+      "id": "omamobile-1353",
+      "repo": "derekross/omamobile",
+      "pr": 1353,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "55c8a27641cb0a11b5c565c37706fb379b351476",
+      "kind": "patch_rootfs",
+      "summary": "Lockscreen notification tap-to-open after unlock and clock backdrop (applied by patch_rootfs.py until merged)"
+    },
+    {
+      "id": "omamobile-1371",
+      "repo": "derekross/omamobile",
+      "pr": 1371,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "0643b5d6262dc8d97fbc4ec69b501f215fed4be6",
+      "kind": "patch_rootfs",
+      "summary": "Gate TimePanel seconds SystemClock on opened state (applied by patch_rootfs.py until merged)"
+    },
+    {
+      "id": "omamobile-1354",
+      "repo": "derekross/omamobile",
+      "pr": 1354,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "33d86a55db30e1e5dc97648b025898b0355a6586",
+      "kind": "omamobile-shell-files",
+      "summary": "QuickSettings in-process IPC, OnDemandLoader, keyed ListModel app grouping, FileView watchers, brightness stream, and mic fallback",
+      "files": [
+        {
+          "src": "packages/omamobile-shell/bin/omamobile-brightness-stream",
+          "dst": "usr/bin/omamobile-brightness-stream",
+          "mode": "0755"
+        },
+        {
+          "src": "packages/omamobile-shell/hooks/theme-set-keyboard",
+          "dst": "usr/share/omamobile/shell/hooks/theme-set-keyboard",
+          "mode": "0755"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.quicksettings/NotificationRow.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.quicksettings/NotificationRow.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.quicksettings/NotificationsModel.js",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.quicksettings/NotificationsModel.js",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.quicksettings/OnDemandLoader.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.quicksettings/OnDemandLoader.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.quicksettings/SliderRow.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.quicksettings/SliderRow.qml",
+          "mode": "0644"
+        }
+      ]
+    },
+    {
+      "id": "omamobile-1384",
+      "repo": "derekross/omamobile",
+      "pr": 1384,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "438a686948f00f54bdb76cae33b0532e0f9ca566",
+      "kind": "omamobile-shell-files",
+      "summary": "Fingerprint guard, StartupWMClass matching, Launcher BackLinkClient, and Back/HomePager/DrawerSwipe gesture ergonomics",
+      "files": [
+        {
+          "src": "packages/omamobile-shell/bin/omamobile-launch",
+          "dst": "usr/bin/omamobile-launch",
+          "mode": "0755"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.back/Back.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.back/Back.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.back/BackModel.js",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.back/BackModel.js",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.fingerprint/Fingerprint.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.fingerprint/Fingerprint.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.home/DrawerSwipe.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.home/HomePager.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.home/HomePager.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml",
+          "mode": "0644"
+        }
+      ]
+    },
+    {
+      "id": "omamobile-1435",
+      "repo": "derekross/omamobile",
+      "pr": 1435,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "53a45be915ac8a1ed120ecde37fe7c7bcc9f8d9b",
+      "kind": "omamobile-shell-files",
+      "summary": "Split top-bar pull-down, status icon shedding, monotonic battery smoothing, Wi-Fi hysteresis, and /proc/net/wireless latch",
+      "files": [
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.bar/Bar.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.bar/Bar.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.bar/StatusModel.js",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.bar/StatusModel.js",
+          "mode": "0644"
+        }
+      ]
+    },
+    {
+      "id": "omamobile-1404",
+      "repo": "derekross/omamobile",
+      "pr": 1404,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "202913761850631a3008e783414651c880bddc27",
+      "kind": "hyprland-pkg",
+      "summary": "Hyprland 0.57.0 hidden-cursor pointer focus suppression (0004) and idle cursor-ticker/ANR timer disarm (0005)",
+      "pkgver": "0.57.0",
+      "patches": [
+        "packages/hyprland/0001-dpms-keep-retrying-a-refused-dpms-commit.patch",
+        "packages/hyprland/0002-render-hold-the-last-frame-across-a-rotation.patch",
+        "packages/hyprland/0003-session-lock-configure-the-lock-surface-on-a-turn.patch",
+        "packages/hyprland/0004-input-no-pointer-focus-while-cursor-hidden.patch",
+        "packages/hyprland/0005-idle-disarm-cursor-ticker-and-anr-when-unused.patch",
+        "packages/hyprland/monitor-rule-vrr.patch",
+        "packages/hyprland/nvidia-egl-teardown.patch",
+        "packages/hyprland/wl-output-global-grace.patch"
+      ],
+      "install_path": "usr/bin/Hyprland"
+    },
+    {
+      "id": "omamobile-1405",
+      "repo": "derekross/omamobile",
+      "pr": 1405,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "8eda8c2015145ee029f73198319e075d76cb2da4",
+      "kind": "qt6-declarative-pkg",
+      "summary": "Qt 6.12.1 Quick Flickable touch scrolling physics and stale TouchBegin press drop (ABI-preserving libQt6Quick.so)",
+      "pkgver": "6.12.1",
+      "patches": [
+        "packages/qt6-declarative/0001-flickable-natural-touch-scrolling-physics.patch",
+        "packages/qt6-declarative/0002-delivery-agent-drop-stale-touch-press.patch"
+      ],
+      "install_path": "usr/lib/libQt6Quick.so.6.12.1"
+    },
+    {
+      "id": "omatel-6",
+      "repo": "derekross/omatel",
+      "pr": 6,
+      "fork": "fbalazsy/omatel",
+      "head_sha": "9954093935b024653db487952d94847f2311ac15",
+      "kind": "cargo-bin",
+      "summary": "Switch zbus to tokio runtime to eliminate 500ms blocking-1 idle polling in omatel-agent",
+      "cargo_package": "omatel-agent",
+      "bin_name": "omatel-agent",
+      "install_path": "usr/bin/omatel-agent"
+    },
+    {
+      "id": "omaphone-5",
+      "repo": "derekross/omaphone",
+      "pr": 5,
+      "fork": "fbalazsy/omaphone",
+      "head_sha": "22c8cf8d4b467b8c084bb7fea9502edde2703f6e",
+      "kind": "cargo-bin",
+      "summary": "Virtualize contacts and recents with gtk::Scrollable for 120 Hz scrolling in omaphone",
+      "cargo_package": "omaphone",
+      "bin_name": "omaphone",
+      "install_path": "usr/bin/omaphone"
+    },
+    {
+      "id": "omarchy-23045",
+      "repo": "omacom/omarchy",
+      "pr": 23045,
+      "fork": "fbalazsy/omarchy",
+      "head_sha": "3d302a9b4c41d814b58b5d2e82990d4f396b7302",
+      "kind": "patch_rootfs",
+      "summary": "Menu.qml 120 Hz touch scroll and hover guard (applied by patch_rootfs.py until merged)"
+    },
+    {
+      "id": "omarchy-23158",
+      "repo": "omacom/omarchy",
+      "pr": 23158,
+      "fork": "fbalazsy/omarchy",
+      "head_sha": "f90295c204623352e65e8886d02a577f40467e7a",
+      "kind": "omarchy-patch",
+      "summary": "Retry transiently or asynchronously declined WlSessionLock requests and stalled locks",
+      "include_prefixes": [
+        "shell/plugins/lock/"
+      ]
+    },
+    {
+      "id": "omarchy-23159",
+      "repo": "omacom/omarchy",
+      "pr": 23159,
+      "fork": "fbalazsy/omarchy",
+      "head_sha": "b55442a3fb08031df5ead6dde6b3311358020e9f",
+      "kind": "patch_rootfs",
+      "summary": "Toast.qml touch hold expiry pause and swipe dismissal (applied by patch_rootfs.py until merged)"
+    },
+    {
+      "id": "omarchy-23162",
+      "repo": "omacom/omarchy",
+      "pr": 23162,
+      "fork": "fbalazsy/omarchy",
+      "head_sha": "b4747dbf06e690efbc918299de999800fb3e7bff",
+      "kind": "patch_rootfs",
+      "summary": "Disable Quickshell detailed runtime logs while keeping idle_notify diagnostics (applied by patch_rootfs.py until merged)"
+    }
+  ]
+}
