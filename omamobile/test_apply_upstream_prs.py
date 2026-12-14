@@ -22,7 +22,7 @@ class ApplyUpstreamPrsTest(unittest.TestCase):
         prs = MOD.load_manifest(MANIFEST_PATH)
         self.assertGreaterEqual(len(prs), 10)
         ids = {e["id"] for e in prs}
-        for required in ("omamobile-1354", "omamobile-1384", "omamobile-1404", "omamobile-1405", "omamobile-1435", "omatel-6", "omaphone-5", "omarchy-23158"):
+        for required in ("omamobile-1354", "omamobile-1384", "omamobile-1404", "omamobile-1405", "omamobile-1435", "omatel-6", "omaphone-5", "omarchy-23159"):
             self.assertIn(required, ids)
 
     def test_validate_rejects_overlapping_shell_targets(self) -> None:
