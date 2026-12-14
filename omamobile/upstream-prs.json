@@ -165,7 +165,7 @@
       "pkgver": "6.12.1",
       "patches": [
         "packages/qt6-declarative/0001-flickable-natural-touch-scrolling-physics.patch",
-        "packages/qt6-declarative/0002-delivery-agent-drop-stale-touch-press.patch"
+        "packages/qt6-declarative/0002-delivery-drop-stale-touch-events.patch"
       ],
       "install_path": "usr/lib/libQt6Quick.so.6.12.1"
     },

@@ -136,9 +136,9 @@ hl.config({
 -- Avoid compositor layer fade/squash on App Drawer during orientation changes
 pcall(hl.layer_rule, { match = { namespace = "^omamobile-launcher$" }, no_anim = true })
 
--- 4. Start squeekboard OSK, omatel-agent, and andy-autorotate directly in zero-systemd containers
--- (`omarchy-launch-shell` is started automatically by Omarchy's default/hypr/autostart.lua,
--- and `andyd` is already started by andy-session).
-o.launch_on_start("squeekboard")
+-- 4. Start omatel-agent and andy-autorotate directly in zero-systemd containers
+-- (`omarchy-launch-shell` and `omamobile-osk` / `squeekboard` are already started by
+-- Omarchy's / Omamobile's autostart.lua — launching squeekboard a second time here races
+-- on zwp_input_method_v2 and sm.puri.OSK0; `andyd` is started by andy-session).
 o.launch_on_start("omatel-agent")
 o.launch_on_start("andy-autorotate")
