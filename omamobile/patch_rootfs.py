@@ -746,10 +746,13 @@ def patch_launcher_qml(rootfs: pathlib.Path, bottom_inset: int = 0) -> bool:
                 t = t.replace("cacheBuffer: 1600", "cacheBuffer: 4000")
             else:
                 t = t.replace('objectName: "drawerGrid"', 'objectName: "drawerGrid"\n        cacheBuffer: 4000')
-        if "running: root.warm || root.fingerOnDrawer || settle.running" in t:
+        # Restore upstream `root.warm` pre-warming so home-screen flick-up wakes
+        # the drawer render loop on touch-down (zero idle wake-up delay; warmTimer
+        # still turns it off after 600 ms so steady-state idle stays 0.00% CPU).
+        if "running: (root.fingerOnDrawer && root.progress > 0) || settle.running" in t:
             t = t.replace(
-                "running: root.warm || root.fingerOnDrawer || settle.running",
                 "running: (root.fingerOnDrawer && root.progress > 0) || settle.running",
+                "running: root.warm || root.fingerOnDrawer || settle.running",
             )
         if 'isPluginOpen("omamobile.quicksettings")' not in t:
             old1 = "if (recents || root.opened) return"

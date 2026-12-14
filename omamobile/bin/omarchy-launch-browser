@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Zero-systemd compatibility shim for Omarchy's `omarchy-launch-browser` (which
+# invokes `systemd-run --user` on desktop systemd hosts and fails silently in
+# zero-systemd containers, breaking `xdg-open` and terminal URL clicks).
+set -euo pipefail
+
+if [[ -z "${ANDY_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private" ]]; then
+    for upstream in /usr/share/omarchy/bin/omarchy-launch-browser /usr/bin/omarchy-launch-browser; do
+        if [[ -x "$upstream" ]]; then
+            exec "$upstream" "$@"
+        fi
+    done
+fi
+
+default_browser=""
+if command -v omarchy-cmd-default-browser >/dev/null 2>&1; then
+    default_browser=$(omarchy-cmd-default-browser 2>/dev/null || true)
+fi
+if [[ -z "$default_browser" ]]; then
+    default_browser="firefox.desktop"
+fi
+
+IFS=: read -ra data_dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+browser_exec=""
+for data_dir in "${data_dirs[@]}"; do
+    entry="$data_dir/applications/$default_browser"
+    [[ -f "$entry" ]] || continue
+    browser_exec=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$entry" | head -1)
+    break
+done
+
+if [[ -z "$browser_exec" ]]; then
+    echo "omarchy-launch-browser: no default browser found ($default_browser)" >&2
+    exit 1
+fi
+
+private_flag="--private"
+if [[ " $* " == *" --private "* ]]; then
+    if "$browser_exec" --help 2>/dev/null | grep -q MOZ_LOG; then
+        private_flag="--private-window"
+    elif [[ "$browser_exec" =~ edge ]]; then
+        private_flag="--inprivate"
+    else
+        private_flag="--incognito"
+    fi
+fi
+
+args=()
+url=""
+for arg in "$@"; do
+    if [[ "$arg" == "--private" ]]; then
+        args+=("$private_flag")
+    else
+        args+=("$arg")
+        [[ -z "$url" && "$arg" != -* ]] && url="$arg"
+    fi
+done
+
+if ! (command -v omarchy-cmd-browser-handoff >/dev/null 2>&1 && omarchy-cmd-browser-handoff "$browser_exec" "${args[@]}"); then
+    if command -v omarchy-launch-app >/dev/null 2>&1; then
+        setsid -f omarchy-launch-app -- "$browser_exec" "${args[@]}" </dev/null >/dev/null 2>&1
+    else
+        setsid -f "$browser_exec" "${args[@]}" </dev/null >/dev/null 2>&1
+    fi
+fi
+
+if [[ -n "$url" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
+    omarchy-hyprland-focus-app "^$(basename "$browser_exec" -stable).*$" >/dev/null 2>&1 || true
+fi
