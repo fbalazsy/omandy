@@ -52,6 +52,63 @@ SENSOR_TO_TRANSFORM = {
 NATURAL_LANDSCAPE_TRANSFORM = 3
 REVERSE_LANDSCAPE_TRANSFORM = 1
 
+DEFAULT_SETTLE_SEC = 0.40
+DEFAULT_COOLDOWN_SEC = 0.75
+
+
+class RotationDebouncer:
+    """Settle + cooldown + flat-cancel debouncer for physical accelerometer rotations.
+
+    Explicit policy changes (lockscreen, rotation lock, foreground app orientation
+    hints) bypass the debouncer and commit immediately via `commit_immediate()`.
+    """
+
+    def __init__(self, settle_sec: float = DEFAULT_SETTLE_SEC, cooldown_sec: float = DEFAULT_COOLDOWN_SEC):
+        self.settle_sec = max(0.0, float(settle_sec))
+        self.cooldown_sec = max(0.0, float(cooldown_sec))
+        self.pending_transform: int | None = None
+        self.due_at: float = 0.0
+        self.last_apply_at: float = -1e9
+
+    def cancel(self) -> None:
+        self.pending_transform = None
+        self.due_at = 0.0
+
+    def commit_immediate(self, now: float) -> None:
+        self.cancel()
+        self.last_apply_at = now
+
+    def propose(self, target: int, current: int, now: float, *, flat: bool = False) -> tuple[int | None, float]:
+        """Register a sensor-driven target transform.
+
+        Returns `(apply_now_transform, next_deadline)`:
+        - `apply_now_transform` is non-None only if the rotation should apply immediately.
+        - `next_deadline` is the monotonic timestamp for `poll()` if a pending rotation is armed, else `0.0`.
+        """
+        if flat:
+            self.cancel()
+            return None, 0.0
+        if target == current:
+            self.cancel()
+            return None, 0.0
+        if self.pending_transform != target:
+            self.pending_transform = target
+            self.due_at = max(now + self.settle_sec, self.last_apply_at + self.cooldown_sec)
+        return self.poll(current, now)
+
+    def poll(self, current: int, now: float) -> tuple[int | None, float]:
+        if self.pending_transform is None:
+            return None, 0.0
+        if self.pending_transform == current:
+            self.cancel()
+            return None, 0.0
+        if now >= self.due_at:
+            target = self.pending_transform
+            self.cancel()
+            self.last_apply_at = now
+            return target, 0.0
+        return None, self.due_at
+
 
 def log(msg):
     print(f"andy-autorotate: {msg}", file=sys.stderr, flush=True)
@@ -256,6 +313,8 @@ def run_daemon(args):
             self.next_dbus_retry = 0.0
             self.next_ino_retry = 0.0
             self.next_lock_check = 0.0
+            self.debouncer = RotationDebouncer()
+            self.next_debounce_due = 0.0
             self.procs = []
 
             os.makedirs(os.path.dirname(lock_file_path()), exist_ok=True)
@@ -451,11 +510,16 @@ def run_daemon(args):
                 ori = self._get_prop(SENSOR_BUS, SENSOR_PATH, SENSOR_BUS, "AccelerometerOrientation")
                 if isinstance(ori, str) and ori in SENSOR_TO_TRANSFORM:
                     self.sensor_orientation = ori
+                elif ori == "undefined":
+                    self.debouncer.cancel()
+                    self.next_debounce_due = 0.0
             if need_display:
                 self._refresh_display_hints()
                 self._update_sensor_claim()
-            if need_sensor or need_display:
-                self._reconcile()
+            if need_display:
+                self._reconcile(sensor_only=False)
+            elif need_sensor:
+                self._reconcile(sensor_only=True)
 
         def _close_ino_proc(self):
             p = self.ino_proc
@@ -607,7 +671,18 @@ def run_daemon(args):
                 self._update_sensor_claim()
                 self._reconcile()
 
-        def _reconcile(self):
+        def _apply_and_sync(self, target):
+            if target != self.current_transform:
+                if apply_transform(target, args.monitor, args.dry_run):
+                    self.current_transform = target
+                    self._sync_surface_transform(target)
+            if (self.current_transform != 0 or self.was_screen_locked) and self.next_lock_check == 0.0:
+                self.next_lock_check = time.monotonic() + 2.0
+            elif self.current_transform == 0 and not self.was_screen_locked:
+                self.next_lock_check = 0.0
+
+        def _reconcile(self, *, sensor_only=False):
+            now = time.monotonic()
             locked_screen = shell_locked(args.dry_run)
             self.was_screen_locked = locked_screen
             hint = self._active_hint()
@@ -619,14 +694,15 @@ def run_daemon(args):
                 window_hint=hint,
                 current_transform=self.current_transform,
             )
-            if target != self.current_transform:
-                if apply_transform(target, args.monitor, args.dry_run):
-                    self.current_transform = target
-                    self._sync_surface_transform(target)
-            if (self.current_transform != 0 or self.was_screen_locked) and self.next_lock_check == 0.0:
-                self.next_lock_check = time.monotonic() + 2.0
-            elif self.current_transform == 0 and not self.was_screen_locked:
-                self.next_lock_check = 0.0
+            if sensor_only and not locked_screen:
+                apply_now, due = self.debouncer.propose(target, self.current_transform, now)
+                self.next_debounce_due = due
+                if apply_now is not None:
+                    self._apply_and_sync(apply_now)
+                return
+            self.debouncer.commit_immediate(now)
+            self.next_debounce_due = 0.0
+            self._apply_and_sync(target)
 
         def run(self):
             try:
@@ -638,6 +714,7 @@ def run_daemon(args):
                         self.next_dbus_retry,
                         self.next_ino_retry,
                         self.next_lock_check,
+                        self.next_debounce_due,
                     ):
                         if deadline > 0.0:
                             t = max(0.05, deadline - now)
@@ -649,6 +726,11 @@ def run_daemon(args):
                     for key, _ in events:
                         key.data()
                     now = time.monotonic()
+                    if self.next_debounce_due > 0.0 and now >= self.next_debounce_due:
+                        apply_now, due = self.debouncer.poll(self.current_transform, now)
+                        self.next_debounce_due = due
+                        if apply_now is not None:
+                            self._apply_and_sync(apply_now)
                     if self.next_hypr_retry > 0.0 and now >= self.next_hypr_retry:
                         self.next_hypr_retry = 0.0
                         if self.hypr_sock is None:

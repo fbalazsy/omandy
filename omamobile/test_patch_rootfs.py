@@ -376,6 +376,23 @@ class TestPatchRootfs(unittest.TestCase):
                 "}\n"
             ),
         )
+        _write(
+            root,
+            "usr/bin/omarchy-launch-shell",
+            (
+                "#!/bin/bash\n"
+                "run_shell() {\n"
+                "  local startup_background\n"
+                "  local -a device_env=()\n"
+                '  startup_background=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null)\n'
+                '  env "${device_env[@]}" \\\n'
+                '    systemd-cat -t omarchy-shell -- quickshell -n -p "$OMARCHY_PATH/shell" &\n'
+                "}\n\n"
+                "compositor_alive() {\n"
+                "  return 0\n"
+                "}\n"
+            ),
+        )
 
     def test_patch_all_applies_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -415,10 +432,10 @@ class TestPatchRootfs(unittest.TestCase):
             self.assertIn("andy-audio-ringer-v1", qs)
             self.assertIn("omarchy-audio-output-volume", qs)
             sw = (root / "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml").read_text()
-            self.assertIn("andy-switcher-instant-v8", sw)
-            self.assertIn("cacheBuffer: Math.max(4000, width * 8)", sw)
-            self.assertNotIn("cacheBuffer: 0", sw)
             self.assertNotIn("live: true", sw)
+            self.assertNotIn("hyprmorph", sw)
+            self.assertNotIn("andy-switcher-instant", sw)
+            self.assertNotIn("andy-switcher-resident", sw)
             self.assertTrue((root / "usr/bin/omamobile-call-watch.py").is_file())
             self.assertIn("andy-tile-state-jq-v1", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())
             self.assertNotIn("python3 -I -c", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())
@@ -832,650 +849,19 @@ Item {
             self.assertNotIn("interval: 3000", qs_out)
             self.assertFalse(MOD.patch_quicksettings_qml(root))
 
-    def test_switcher_v6_ping_pong_and_stable_model_upgrade_from_v5(self) -> None:
+    def test_lock_battery_idle_timer_adds_quickshell_import(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            sw_src = """import QtQuick
-import Quickshell
-Item {
-  id: root
-  property bool opened: false
-  readonly property var windows: {
-    var list = ToplevelManager.toplevels.values.slice()
-    list.reverse()
-    return list
-  }
-  PanelWindow {
-    id: overlay
-
-    visible: root.opened
-    anchors { top: true; bottom: true; left: true; right: true }
-
-    onVisibleChanged: if (visible) cards.centreOn(0)
-
-    ListView {
-      id: cards
-      highlightMoveDuration: 180
-      model: root.windows
-      delegate: Item {
-        id: slot
-        required property var modelData
-        required property int index
-        Rectangle {
-          id: card
-          // andy-switcher-instant-v5
-          ScreencopyView { id: preview; live: false }
-          Timer {
-            id: saveThumb
-            interval: 350
-            onTriggered: {}
-          }
-          property bool closing: false
-        }
-      }
-    }
-  }
-}
-"""
-            sw = _write(root, "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml", sw_src)
             lb = _write(
                 root,
                 "usr/share/omarchy/shell/plugins/lock/LockBattery.qml",
                 "import QtQuick\nimport Quickshell.Io\nItem {\n  Timer {\n    interval: 15000\n    repeat: true\n    running: battery.lit\n  }\n}\n",
             )
-            self.assertTrue(MOD.patch_inproc_ipc(root))
-            self.assertTrue(MOD.patch_switcher_thumbnails(root))
             self.assertTrue(MOD.patch_idle_timers(root))
-
-            out = sw.read_text(encoding="utf-8")
-            self.assertIn("andy-switcher-resident-v3", out)
-            self.assertIn("andy-switcher-stable-model-v1", out)
-            self.assertIn("andy-switcher-instant-v8", out)
-            self.assertIn("property int captureNudge: 0", out)
-            self.assertIn("nudgeCommit", out)
-            self.assertIn("onActiveToplevelChanged", out)
-            self.assertIn("model: windowModel", out)
-            self.assertIn("required property int winId", out)
-            self.assertIn("id: previewA", out)
-            self.assertIn("id: previewB", out)
-            self.assertIn("cacheBuffer: Math.max(4000, width * 8)", out)
-            self.assertNotIn("cacheBuffer: 0", out)
-            self.assertNotIn("saveThumb", out)
-            self.assertEqual(out.count("{"), out.count("}"), "Unbalanced braces in patched Switcher.qml")
-
             lb_out = lb.read_text(encoding="utf-8")
             self.assertIn("import Quickshell\n", lb_out)
             self.assertIn('Quickshell.env("ANDY_RUNTIME_DIR") === ""', lb_out)
-
-            # Strict idempotence on second pass
-            self.assertFalse(MOD.patch_switcher_thumbnails(root))
             self.assertFalse(MOD.patch_idle_timers(root))
-
-    def test_screen_corners_qml_universal_adaptation(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            qs = _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
-                """import QtQuick
-import Quickshell
-import Quickshell.Io
-Item {
-  id: root
-  readonly property string pluginId: (manifest && manifest.id) || "omamobile.quicksettings"
-  BorderSurface {
-    id: sheet
-      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-      radius: Style.cornerRadius
-      padding: root.pad
-  }
-  BorderSurface {
-    id: shade
-      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-      radius: Style.cornerRadius
-      padding: root.pad
-  }
-}
-""",
-            )
-            launcher = _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml",
-                """import QtQuick
-import Quickshell
-import Quickshell.Io
-Item {
-  id: root
-  readonly property int inputHeight: Math.max(48, Style.space(48))
-  readonly property int bottomCornerInset: 22
-  readonly property int dockHeight: inputHeight + Style.spacing.xxl * 2 + bottomCornerInset
-  Item {
-        SearchPill {
-          anchors.fill: parent
-          anchors.margins: Style.spacing.xxl
-          anchors.bottomMargin: Style.spacing.xxl + root.bottomCornerInset
-        }
-  }
-    Rectangle {
-      id: sheet
-      objectName: "drawer"
-    }
-  component SearchPill: BorderSurface {
-    id: pill
-
-    property string placeholder: ""
-    signal tapped()
-    signal held()
-
-    radius: Style.cornerRadius
-  }
-}
-""",
-            )
-            sw = _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml",
-                """import QtQuick
-import Quickshell
-Item {
-  id: root
-  readonly property string pluginId: (manifest && manifest.id) || "omamobile.switcher"
-  Rectangle {
-          id: card
-          radius: Style.cornerRadius
-          clip: true
-  }
-}
-""",
-            )
-            bar = _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.bar/Bar.qml",
-                """import QtQuick
-import Quickshell
-import Quickshell.Io
-Item {
-  id: root
-  property var deviceCutout: ({})
-  FileView {
-    path: (Quickshell.env("OMAMOBILE_SHELL_SHARE") || "/usr/share/omamobile/shell") + "/bar-cutout.json"
-    printErrors: false
-    onLoaded: root.deviceCutout = StatusModel.parseCutout(text())
-  }
-}
-""",
-            )
-            self.assertTrue(MOD.patch_screen_corners_qml(root, bottom_inset=22))
-            qs_out = qs.read_text(encoding="utf-8")
-            self.assertIn("andy-screen-corners-v2", qs_out)
-            self.assertIn("topLeftRadius: Math.max(Style.cornerRadius, Math.max(0, root.screenTopRadius - Style.gapsOut))", qs_out)
-            self.assertIn("bottomLeftRadius: Style.cornerRadius", qs_out)
-            self.assertIn("bottomLeftRadius: Math.max(Style.cornerRadius, Math.max(0, root.screenBottomRadius - Style.gapsOut))", qs_out)
-            self.assertIn("bottomPadding: root.pad + root.screenBottomInset", qs_out)
-            self.assertEqual(qs_out.count("{"), qs_out.count("}"))
-
-            l_out = launcher.read_text(encoding="utf-8")
-            self.assertIn("andy-screen-corners-v3", l_out)
-            self.assertIn("dockMarginV", l_out)
-            self.assertIn("anchors.topMargin: root.dockMarginV", l_out)
-            self.assertIn("anchors.bottomMargin: root.dockMarginV", l_out)
-            self.assertIn("anchors.leftMargin: root.screenCornerSideMargin", l_out)
-            self.assertIn("topLeftRadius: 0", l_out)
-            self.assertIn("bottomLeftRadius: Math.max(Style.cornerRadius, root.screenBottomRadius)", l_out)
-            self.assertIn("root.screenBottomRadius > 0 ?", l_out)
-            self.assertEqual(l_out.count("{"), l_out.count("}"))
-
-            sw_out = sw.read_text(encoding="utf-8")
-            self.assertNotIn("andy-screen-corners-v1", sw_out)
-            self.assertIn("radius: Style.cornerRadius\n          clip: true\n", sw_out)
-            self.assertEqual(sw_out.count("{"), sw_out.count("}"))
-
-            bar_out = bar.read_text(encoding="utf-8")
-            self.assertIn("andy-user-bar-cutout-v1", bar_out)
-            self.assertEqual(bar_out.count("{"), bar_out.count("}"))
-
-            # Idempotent on second pass
-            self.assertFalse(MOD.patch_screen_corners_qml(root, bottom_inset=22))
-
-    def test_touch_gestures_full_suite_and_idempotence(self) -> None:
-        """Verify patch_touch_gestures against full real upstream QML + live-like upgraded QML."""
-        up_env = os.environ.get("OMAMOBILE_UPSTREAM_DIR", "")
-        up_plugins = (
-            pathlib.Path(up_env) / "packages/omamobile-shell/plugins"
-            if up_env
-            else pathlib.Path(__file__).resolve().parents[2].parent / "omamobile/packages/omamobile-shell/plugins"
-        )
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            # Minimal synthetic fixtures if upstream checkout is absent, else real upstream copies
-            if up_plugins.is_dir():
-                import shutil
-                shutil.copytree(up_plugins, root / "usr/share/omamobile/shell/plugins")
-            else:
-                self._seed_synthetic_rootfs(root)
-                _write(
-                    root,
-                    "usr/share/omamobile/shell/plugins/omamobile.back/Back.qml",
-                    "Item {\n  readonly property int edge: 14\n  component EdgeWindow: PanelWindow {\n    visible: !root.fullscreenOnScreen\n    DragHandler { id: swipe }\n    Rectangle {\n        id: arrow\n    }\n  }\n}\n",
-                )
-                _write(
-                    root,
-                    "usr/share/omamobile/shell/plugins/omamobile.back/BackModel.js",
-                    "var THRESHOLD = 56\nfunction fires(inward, across, threshold) {\n  var t = threshold > 0 ? threshold : THRESHOLD\n  var i = Number(inward) || 0\n  return i >= t && Math.abs(Number(across) || 0) < i\n}\n",
-                )
-                _write(
-                    root,
-                    "usr/share/omamobile/shell/plugins/omamobile.home/HomePager.qml",
-                    "ListView {\n  boundsBehavior: Flickable.StopAtBounds\n}\n",
-                )
-
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/notifications/Toast.qml",
-                """Item {
-  id: card
-  property real swipeOffset: 0
-  transform: Translate { x: card.swipeOffset }
-  DragHandler {
-    target: null
-    enabled: !card.replyOpen && !card.place.hidden && !card.place.leaving
-    acceptedDevices: PointerDevice.TouchScreen
-    xAxis.enabled: true
-    yAxis.enabled: false
-    onActiveTranslationChanged: if (active) card.swipeOffset = activeTranslation.x
-    onActiveChanged: {
-      if (!active) {
-        var dismiss = Math.abs(card.swipeOffset) >= Math.min(Style.space(90), card.width * 0.25)
-        card.swipeOffset = 0
-        if (dismiss) card.dismissed()
-      }
-    }
-  }
-}
-""",
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/lock/LockGlance.qml",
-                """Item {
-  id: glance
-  Item {
-      Text {
-        id: hint
-      }
-    MouseArea {
-      id: swipe
-      property real dragY: 0
-    }
-  }
-  // Edge back-swipe from left or right screen edge on the PIN keypad returns to lockscreen glance.
-  Repeater { model: [true, false] }
-}
-""",
-            )
-
-            res1 = MOD.patch_all(root, uid=os.getuid(), gid=os.getgid(), bottom_inset=22)
-            self.assertTrue(res1["touch_gestures"])
-
-            # Cross-plugin link files installed
-            self.assertTrue((root / "usr/share/omamobile/shell/plugins/omamobile.switcher/SwitcherLink.js").is_file())
-            self.assertTrue((root / "usr/share/omamobile/shell/plugins/omamobile.switcher/SwitcherLinkClient.qml").is_file())
-            self.assertTrue((root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/ShadeLink.js").is_file())
-            self.assertTrue((root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/ShadeLinkClient.qml").is_file())
-
-            # Launcher: pure bottom gestures, quick app switch, pause-to-switcher, invisible fullscreen strip, BackLink, 1:1 hyprmorph Lua wiring (zero GUI edits)
-            launcher_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml").read_text()
-            self.assertIn("andy-touch-gestures-v5", launcher_txt)
-            self.assertIn("swipeY <= -85 && vy > -220", launcher_txt)
-            self.assertIn("commitOpen(0, hadMorph)", launcher_txt)
-            self.assertIn("omamobile-home-fullscreen", launcher_txt)
-            self.assertIn("SwitcherLinkClient.qml", launcher_txt)
-            self.assertIn("BackLinkClient.qml", launcher_txt)
-            self.assertIn("cycleApp(", launcher_txt)
-            self.assertIn("gesturePrepare(", launcher_txt)
-            self.assertIn("gestureBegin(", launcher_txt)
-            self.assertIn("root.goHome()", launcher_txt)
-            self.assertIn("hl.plugin.hyprmorph.begin()", launcher_txt)
-            self.assertIn("hl.plugin.hyprmorph.update(", launcher_txt)
-            self.assertIn('hl.plugin.hyprmorph.finish("home")', launcher_txt)
-            self.assertIn('hl.plugin.hyprmorph.finish("card-only",', launcher_txt)
-            self.assertIn('hl.plugin.hyprmorph.finish("cancel")', launcher_txt)
-            self.assertIn("interval: 110", launcher_txt)
-            self.assertNotIn("if (swipeY < -18)", launcher_txt)
-            self.assertNotIn("id: fsPill", launcher_txt)
-            self.assertNotIn("id: pillRoot", launcher_txt)
-            self.assertEqual(launcher_txt.count("{"), launcher_txt.count("}"))
-
-            # Switcher: MRU, SwitcherLink, BackLink, 120Hz pre-warm & slide, deferred capture refresh, bottom swipe-up Home (zero GUI edits)
-            sw_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml").read_text()
-            self.assertIn("andy-touch-gestures-v1", sw_txt)
-            self.assertIn('import "SwitcherLink.js" as SwitcherLink', sw_txt)
-            self.assertIn("SwitcherLink.publish(root)", sw_txt)
-            self.assertIn("function cycleApp(direction)", sw_txt)
-            self.assertIn("function gesturePrepare()", sw_txt)
-            self.assertIn("id: switcherTicker", sw_txt)
-            self.assertIn("id: switcherSettle", sw_txt)
-            self.assertIn("id: openRefresh", sw_txt)
-            self.assertIn("property bool captureBlocked: false", sw_txt)
-            self.assertIn("id: captureUnblockTimer", sw_txt)
-            self.assertIn("if (root.captureBlocked)", sw_txt)
-            self.assertNotIn("(root.opened || root.gestureActive) ? switcherSheet", sw_txt)
-            self.assertNotIn("Math.abs(slot.index - cards.currentIndex) <= 1", sw_txt)
-            self.assertIn("bandHomeSwipe", sw_txt)
-            self.assertIn("id: actionRow", sw_txt)
-            self.assertIn("DragAndOvershootBounds", sw_txt)
-            self.assertIn("BackLinkClient.qml", sw_txt)
-            self.assertNotIn("topClearPill", sw_txt)
-            self.assertNotIn("switcherHomeBar", sw_txt)
-            self.assertNotIn("centerDist", sw_txt)
-            self.assertNotIn("titleLbl", sw_txt)
-            self.assertEqual(sw_txt.count("{"), sw_txt.count("}"))
-
-            # Back: wider edge, velocity flick, active in fullscreen (vanilla arrow untouched)
-            back_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.back/Back.qml").read_text()
-            self.assertIn("readonly property int edge: 18", back_txt)
-            self.assertIn("visible: true", back_txt)
-            self.assertIn("lastInward", back_txt)
-            self.assertNotIn("elastic edge pill", back_txt)
-            self.assertEqual(back_txt.count("{"), back_txt.count("}"))
-
-            # Bar + QuickSettings: split top bar, 1:1 ShadeLink, BackLink, smooth offset spring-back
-            bar_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.bar/Bar.qml").read_text()
-            self.assertIn("isControlCenterZone", bar_txt)
-            self.assertIn("ShadeLinkClient.qml", bar_txt)
-            self.assertEqual(bar_txt.count("{"), bar_txt.count("}"))
-
-            qs_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml").read_text()
-            self.assertIn("ShadeLink.publish(root)", qs_txt)
-            self.assertIn("BackLinkClient.qml", qs_txt)
-            self.assertIn("qsMaskTarget", qs_txt)
-            self.assertIn("Behavior on offset", qs_txt)
-            self.assertEqual(qs_txt.count("{"), qs_txt.count("}"))
-
-            # Toast + LockGlance (zero visual elements added)
-            toast_txt = (root / "usr/share/omarchy/shell/plugins/notifications/Toast.qml").read_text()
-            self.assertIn("swipeOffsetY", toast_txt)
-            self.assertEqual(toast_txt.count("{"), toast_txt.count("}"))
-
-            lock_txt = (root / "usr/share/omarchy/shell/plugins/lock/LockGlance.qml").read_text()
-            self.assertNotIn("lockHomePill", lock_txt)
-            self.assertIn("Behavior on dragY", lock_txt)
-            self.assertIn("glance.show()", lock_txt)
-            self.assertEqual(lock_txt.count("{"), lock_txt.count("}"))
-
-            # Strict idempotence on second pass
-            res2 = MOD.patch_all(root, uid=os.getuid(), gid=os.getgid(), bottom_inset=22)
-            self.assertFalse(res2["touch_gestures"])
-
-    def test_upstream_shell_fixes_and_idempotence(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.home/owl/OwlScheduler.qml",
-                (
-                    "Item {\n"
-                    "  id: scheduler\n"
-                    "  property bool paused: false\n"
-                    "  property var clients: []\n"
-                    "  readonly property bool framing: frames.running\n"
-                    "  onPausedChanged: {\n"
-                    "    if (!scheduler.paused) scheduler.tick()\n"
-                    "    scheduler.armTick()\n"
-                    "  }\n"
-                    "  function armTick() {\n"
-                    "    seconds.interval = Phone.tickDelay(Date.now(), scheduler.paused)\n"
-                    "    seconds.restart()\n"
-                    "  }\n"
-                    "  Timer {\n"
-                    "    id: seconds\n"
-                    "    running: true\n"
-                    "  }\n"
-                    "  Timer {\n"
-                    "    id: frames\n"
-                    "    running: !scheduler.paused && scheduler.framesWanted\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.home/Home.qml",
-                (
-                    "Item {\n"
-                    "  readonly property var appLibrary: shell && shell.appLibrary ? shell.appLibrary : localLibrary.item\n"
-                    "  Loader {\n"
-                    "    id: localLibrary\n"
-                    "    active: !!root.shell && !root.shell.appLibrary\n"
-                    "    sourceComponent: Component { OmarchyServices.AppLibrary { } }\n"
-                    "  }\n"
-                    "  property int appsRevision: 0\n"
-                    "  Connections {\n"
-                    "    target: DesktopEntries.applications\n"
-                    "    function onValuesChanged() {\n"
-                    "      root.appsRevision += 1\n"
-                    "      if (root.waitingForApps) root.makeDefault(false)\n"
-                    "    }\n"
-                    "  }\n"
-                    "  Timer {\n"
-                    "    interval: 2000\n"
-                    "    repeat: true\n"
-                    '    running: root.owlBacklight !== ""\n'
-                    "    onTriggered: blPower.reload()\n"
-                    "  }\n"
-                    "  Owl.OwlScheduler { id: owlSchedulerObject; paused: root.owlPaused }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.home/HomeSheets.qml",
-                (
-                    "Item {\n"
-                    "          image: sheets.home.appLibrary.iconSource(modelData.entry.icon)\n"
-                    "          title: sheets.home.appLibrary.entryName(modelData.entry)\n"
-                    '          subtitle: sheets.home.appLibrary.entrySubtext(modelData.entry) || ""\n'
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml",
-                (
-                    "Item {\n"
-                    "  function open(payloadJson) {\n"
-                    "    var gesture = payload.gesture === true\n"
-                    '    query = ""\n'
-                    "  }\n"
-                    "  function close() {\n"
-                    "    if (input.activeFocus) sheet.forceActiveFocus()\n"
-                    "    opened = false\n"
-                    '    query = ""\n'
-                    "    homeSwipe = false\n"
-                    "    pulling = false\n"
-                    "  }\n"
-                    "  NumberAnimation {\n"
-                    "    id: settle\n"
-                    "    onFinished: root.settled(settle.toOpen)\n"
-                    "  }\n"
-                    "  PanelWindow {\n"
-                    "    visible: true\n"
-                    "    mask: Region { item: root.opened ? sheet : null }\n"
-                    "    Rectangle {\n"
-                    "      id: sheet\n"
-                    '      objectName: "drawer"\n'
-                    "      width: parent.width\n"
-                    "    }\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/WifiModel.js",
-                (
-                    "function sameRows(a, b) { return false }\n"
-                    'if (typeof module !== "undefined") {\n'
-                    "  module.exports = {\n"
-                    "    sameRows: sameRows\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/WifiPanel.qml",
-                (
-                    "Item {\n"
-                    "  function syncRows(force) {\n"
-                    "    if (holdSync && !force) return\n"
-                    "    if (!WifiModel.sameRows(next, entries)) entries = next\n"
-                    "  }\n"
-                    "  PanelWindow {\n"
-                    "    BorderSurface {\n"
-                    "      id: panel\n"
-                    "      Column {\n"
-                    "        anchors.bottomMargin: panel.contentBottomInset\n"
-                    "        ListView {\n"
-                    "          readonly property real pullThreshold: Style.space(70)\n"
-                    "          onDragEnded: if (contentY < originY - pullThreshold) root.rescan()\n"
-                    "        }\n"
-                    "      }\n"
-                    "    }\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/BluetoothPanel.qml",
-                (
-                    "Item {\n"
-                    "  PanelWindow {\n"
-                    "    BorderSurface {\n"
-                    "      id: panel\n"
-                    "      Column {\n"
-                    "        anchors.bottomMargin: panel.contentBottomInset\n"
-                    "      }\n"
-                    "    }\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/notifications/Service.qml",
-                (
-                    "import QtQuick\n"
-                    "import qs.Commons\n"
-                    "Item {\n"
-                    "  readonly property real deckHeight: t >= 1 ? layout.height\n"
-                    "                                            : deckWas + (layout.height - deckWas) * t\n"
-                    "  PanelWindow {\n"
-                    "      mask: Region { item: surface.showingNotifications ? deck : null }\n"
-                    "      Item {\n"
-                    "        Item {\n"
-                    "          id: deck\n"
-                    "        }\n"
-                    "      }\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/lock/Service.qml",
-                (
-                    "Item {\n"
-                    "  WlSessionLockSurface {\n"
-                    "    id: lockSurface\n"
-                    "    // Right-to-left languages read this window mirrored.\n"
-                    '    Binding { target: lockSurface.contentItem; property: "LayoutMirroring.enabled"; value: Commons.I18n.rightToLeft }\n'
-                    '    Binding { target: lockSurface.contentItem; property: "LayoutMirroring.childrenInherit"; value: true }\n'
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/lock/LockView.qml",
-                "Item {\n  id: root\n  property string backgroundPath: \"\"\n}\n",
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/menu/Menu.qml",
-                (
-                    "Item {\n"
-                    "  function rebuildItemsFromSources() {\n"
-                    "    if (!skipGuards && root.defaultMenuSettled && root.userMenuSettled) root.evaluateGuards()\n"
-                    "  }\n"
-                    "  FileView {\n"
-                    "    onLoadFailed: { root.defaultMenuSettled = true; if (root.userMenuSettled) root.evaluateGuards() }\n"
-                    "  }\n"
-                    "  property bool guardsPending: false\n"
-                    "  function evaluateGuards() {\n"
-                    "    root.guardsPending = false\n"
-                    "  }\n"
-                    "  Process {\n"
-                    "    onExited: {\n"
-                    "      if (root.guardsPending) Qt.callLater(function() { root.evaluateGuards() })\n"
-                    "    }\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-
-            self.assertTrue(MOD.patch_upstream_shell_fixes(root))
-            # Verify each upstream adaptation landed with balanced braces
-            owl_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.home/owl/OwlScheduler.qml").read_text()
-            self.assertIn("property bool stopped: false", owl_txt)
-            self.assertIn("onClientsChanged: scheduler.armTick()", owl_txt)
-            self.assertEqual(owl_txt.count("{"), owl_txt.count("}"))
-
-            home_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.home/Home.qml").read_text()
-            self.assertIn("stopped: root.owlPanelOff", home_txt)
-            self.assertIn("running: root.owlBacklight !== \"\" && !root.appOnScreen", home_txt)
-            self.assertIn("drawerLibrary", home_txt)
-            self.assertIn("appsSettle", home_txt)
-            self.assertEqual(home_txt.count("{"), home_txt.count("}"))
-
-            launcher_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml").read_text()
-            self.assertIn("visible: needed", launcher_txt)
-            self.assertIn("function cancelDrawerGestures()", launcher_txt)
-            self.assertIn("enabled: root.opened", launcher_txt)
-            self.assertEqual(launcher_txt.count("{"), launcher_txt.count("}"))
-
-            wifi_js = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/WifiModel.js").read_text()
-            self.assertIn("function resolveScrollAnchor(", wifi_js)
-            wifi_qml = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/WifiPanel.qml").read_text()
-            self.assertIn("WifiModel.resolveScrollAnchor(", wifi_qml)
-            self.assertIn("id: swipeStrip", wifi_qml)
-            self.assertEqual(wifi_qml.count("{"), wifi_qml.count("}"))
-
-            bt_qml = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/BluetoothPanel.qml").read_text()
-            self.assertIn("id: swipeStrip", bt_qml)
-            self.assertEqual(bt_qml.count("{"), bt_qml.count("}"))
-
-            notif_qml = (root / "usr/share/omarchy/shell/plugins/notifications/Service.qml").read_text()
-            self.assertIn("BackgroundEffect.blurRegion", notif_qml)
-            self.assertIn("id: blurBounds", notif_qml)
-            self.assertIn("Number(layout && layout.width)", notif_qml)
-            self.assertEqual(notif_qml.count("{"), notif_qml.count("}"))
-
-            lock_svc_qml = (root / "usr/share/omarchy/shell/plugins/lock/Service.qml").read_text()
-            self.assertNotIn("lockSurface.contentItem", lock_svc_qml)
-            self.assertEqual(lock_svc_qml.count("{"), lock_svc_qml.count("}"))
-            lock_view_qml = (root / "usr/share/omarchy/shell/plugins/lock/LockView.qml").read_text()
-            self.assertIn("LayoutMirroring.enabled: Commons.I18n.rightToLeft", lock_view_qml)
-            self.assertEqual(lock_view_qml.count("{"), lock_view_qml.count("}"))
-
-            menu_qml = (root / "usr/share/omarchy/shell/plugins/menu/Menu.qml").read_text()
-            self.assertIn("function requestGuardEvaluation()", menu_qml)
-            self.assertIn("root.guardsDirty = true", menu_qml)
-            self.assertEqual(menu_qml.count("{"), menu_qml.count("}"))
-
-            # Idempotence on second pass
-            self.assertFalse(MOD.patch_upstream_shell_fixes(root))
 
     def test_omarchy_launch_app_zero_systemd_shim(self):
         shim = BIN_DIR / "omarchy-launch-app"
@@ -1492,7 +878,7 @@ Item {
         )
         self.assertEqual(res.stdout, "unset|wayland|hello")
 
-    def test_session_and_shell_hygiene_and_firefox_v4(self):
+    def test_firefox_v5_terminal_desktop_and_launch_shell_hygiene(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             (root / "usr/share/applications").mkdir(parents=True)
@@ -1506,9 +892,7 @@ Item {
                     "  local startup_background\n"
                     "  local -a device_env=()\n"
                     '  startup_background=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null)\n'
-                    "  mapfile -d '' -t device_env < <(shell_env)\n"
                     '  env "${device_env[@]}" \\\n'
-                    '    OMARCHY_STARTUP_BACKGROUND="$startup_background" QS_DISABLE_FILE_WATCHER=1 QS_NO_RELOAD_POPUP=1 \\\n'
                     '    systemd-cat -t omarchy-shell -- quickshell -n -p "$OMARCHY_PATH/shell" &\n'
                     "}\n\n"
                     "compositor_alive() {\n"
@@ -1516,53 +900,17 @@ Item {
                     "}\n"
                 ),
             )
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml",
-                (
-                    "BorderSurface {\n"
-                    "  id: root\n"
-                    "  property bool longPress: false\n"
-                    "  TapHandler {\n"
-                    "    id: touch\n"
-                    "      onTapped: root.clicked()\n"
-                    "      // Handling longPressed is what stops the release from also tapping.\n"
-                    "      onLongPressed: if (root.details || root.longPress) root.detailsRequested()\n"
-                    "  }\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/plugins/notifications/Toast.qml",
-                (
-                    "Item {\n"
-                    "  id: card\n"
-                    "  property real swipeOffset: 0\n"
-                    "  readonly property bool ticking: Number(row.duration || 0) > 0 && !paused && !replyOpen\n"
-                    "}\n"
-                ),
-            )
-            _write(
-                root,
-                "usr/share/omarchy/shell/Commons/Style.qml",
-                (
-                    "Singleton {\n"
-                    "  id: root\n"
-                    "  property bool reduceMotion: false\n"
-                    '  function check(text) { root.reduceMotion = JSON.parse(text || "{}").bool === false }\n'
-                    "}\n"
-                ),
-            )
 
             self.assertTrue(MOD.patch_firefox_and_launchers(root))
-            self.assertTrue(MOD.patch_session_and_shell_hygiene(root))
+            self.assertTrue(MOD.patch_launch_shell_hygiene(root))
 
             ff_cfg = (root / "usr/lib/firefox/andy.cfg").read_text()
-            self.assertIn("andy-ff-v4", ff_cfg)
+            self.assertIn("andy-ff-v5", ff_cfg)
             self.assertIn("browser.tabs.unloadOnLowMemory", ff_cfg)
             self.assertIn("apz.gtk.kinetic_scroll.enabled", ff_cfg)
             self.assertIn("min-width: 0 !important", ff_cfg)
+            self.assertNotIn("dom.ipc.processPrelaunch.enabled", ff_cfg)
+            self.assertNotIn("network.dns.disablePrefetch", ff_cfg)
 
             term = (root / "usr/share/applications/org.omarchy.terminal.desktop").read_text()
             self.assertIn("StartupWMClass=org.omarchy.terminal", term)
@@ -1570,111 +918,11 @@ Item {
             ls_txt = (root / "usr/bin/omarchy-launch-shell").read_text()
             self.assertIn("prune_quickshell_runtime", ls_txt)
             self.assertIn("--no-detailed-logs", ls_txt)
-            self.assertIn("MALLOC_CONF=", ls_txt)
-
-            tile_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml").read_text()
-            self.assertIn("property bool touchSpent: false", tile_txt)
-            self.assertIn("if (!root.touchSpent) root.clicked()", tile_txt)
-            self.assertEqual(tile_txt.count("{"), tile_txt.count("}"))
-
-            toast_txt = (root / "usr/share/omarchy/shell/plugins/notifications/Toast.qml").read_text()
-            self.assertIn("readonly property bool fingerHeld: touchHold.active", toast_txt)
-            self.assertIn("&& !fingerHeld", toast_txt)
-            self.assertEqual(toast_txt.count("{"), toast_txt.count("}"))
-
-            style_txt = (root / "usr/share/omarchy/shell/Commons/Style.qml").read_text()
-            self.assertIn("readonly property bool softwareRenderer:", style_txt)
-            self.assertIn("root.hyprAnimationsDisabled =", style_txt)
-            self.assertEqual(style_txt.count("{"), style_txt.count("}"))
+            self.assertNotIn("MALLOC_CONF=", ls_txt)
 
             # Strict idempotence on second pass
             self.assertFalse(MOD.patch_firefox_and_launchers(root))
-            self.assertFalse(MOD.patch_session_and_shell_hygiene(root))
-
-    def test_touch_gestures_upgrade_and_deduplication(self) -> None:
-        """Upgrading from a prior marker prefix or repairing duplicated QML properties must never duplicate properties."""
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            # 1) Simulate a DrawerSwipe.qml with both a legacy marker block and a duplicated shadeLink block
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml",
-                """import QtQuick
-import qs.Commons as Commons
-import "HomeModel.js" as HomeModel
-
-Item {
-  id: swipe
-  // andy-legacy-gestures-v3: 1:1 swipe-down Notification Shade + swipe-up App Drawer
-  Loader {
-    id: shadeLink
-    source: Qt.resolvedUrl("../omamobile.quicksettings/ShadeLinkClient.qml")
-  }
-  readonly property var shadeRef: shadeLink.item ? shadeLink.item.shade : null
-
-  // andy-touch-gestures-v3: 1:1 swipe-down Notification Shade + swipe-up App Drawer
-  Loader {
-    id: shadeLink
-    source: Qt.resolvedUrl("../omamobile.quicksettings/ShadeLinkClient.qml")
-  }
-  readonly property var shadeRef: shadeLink.item ? shadeLink.item.shade : null
-
-  Item {
-    anchors.fill: parent
-    DragHandler { id: drag }
-  }
-}
-""",
-            )
-            # 2) Simulate a QuickSettings.qml with legacy marker + duplicated sheet visible: line
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
-                """// andy-touch-gestures-v4
-// andy-legacy-gestures-v4
-import QtQuick
-import "WifiModel.js" as WifiModel
-import "ShadeLink.js" as ShadeLink
-
-Item {
-  id: root
-  // andy-legacy-gestures-v3: ShadeLink + BackLink + interruptible 1:1 pull-down with projected velocity
-  property bool pullActive: false
-  Component.onCompleted: { refreshProbe(); ShadeLink.publish(root) }
-  Component.onDestruction: ShadeLink.withdraw(root)
-
-  PanelWindow {
-    visible: true
-    mask: Region { item: root.opened ? qsMaskTarget : null }
-    Item { id: qsMaskTarget; anchors.fill: parent }
-
-    BorderSurface {
-      id: sheet
-      objectName: "sheet"
-      visible: root.opened || root.pullActive || root.reveal > 0
-      visible: root.opened || root.pullActive || root.reveal > 0
-    }
-  }
-}
-""",
-            )
-
-            self.assertTrue(MOD.patch_touch_gestures(root))
-
-            ds_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml").read_text()
-            self.assertEqual(ds_txt.count("id: shadeLink"), 1)
-            self.assertEqual(ds_txt.count("readonly property var shadeRef:"), 1)
-            self.assertIn("andy-touch-gestures-v3", ds_txt)
-            self.assertEqual(ds_txt.count("{"), ds_txt.count("}"))
-
-            qs_txt = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml").read_text()
-            self.assertEqual(qs_txt.count("visible: root.opened || root.pullActive || root.reveal > 0"), 1)
-            self.assertEqual(qs_txt.count("property bool pullActive:"), 1)
-            self.assertEqual(qs_txt.count("ShadeLink.withdraw(root)"), 1)
-            self.assertEqual(qs_txt.count("{"), qs_txt.count("}"))
-
-            # Strict idempotence on second pass
-            self.assertFalse(MOD.patch_touch_gestures(root))
+            self.assertFalse(MOD.patch_launch_shell_hygiene(root))
 
 
 if __name__ == "__main__":

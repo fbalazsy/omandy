@@ -112,6 +112,45 @@ class TestOrientationArbiter(unittest.TestCase):
         )
         self.assertEqual(t, 0)
 
+    def test_rotation_debouncer_settle_cooldown_and_flat_cancel(self):
+        db = MOD.RotationDebouncer(settle_sec=0.40, cooldown_sec=0.75)
+
+        # Initial sensor proposal waits for settle_sec
+        apply_now, due = db.propose(3, current=0, now=10.0)
+        self.assertIsNone(apply_now)
+        self.assertAlmostEqual(due, 10.40)
+
+        # Flat reading cancels pending rotation before settle completes
+        apply_now, due = db.propose(3, current=0, now=10.20, flat=True)
+        self.assertIsNone(apply_now)
+        self.assertEqual(due, 0.0)
+        self.assertEqual(db.poll(current=0, now=10.50), (None, 0.0))
+
+        # Re-propose settles after 0.40 s and records last_apply_at
+        apply_now, due = db.propose(3, current=0, now=11.0)
+        self.assertIsNone(apply_now)
+        self.assertAlmostEqual(due, 11.40)
+        apply_now, due = db.poll(current=0, now=11.40)
+        self.assertEqual(apply_now, 3)
+        self.assertEqual(due, 0.0)
+
+        # Immediate flip right after rotation respects 0.75 s cooldown (> 0.40 s settle)
+        apply_now, due = db.propose(1, current=3, now=11.50)
+        self.assertIsNone(apply_now)
+        self.assertAlmostEqual(due, 12.15)
+        self.assertEqual(db.poll(current=3, now=12.00), (None, 12.15))
+        self.assertEqual(db.poll(current=3, now=12.15), (1, 0.0))
+
+        # Returning to current transform before due cancels pending rotation
+        apply_now, due = db.propose(0, current=1, now=13.0)
+        self.assertIsNone(apply_now)
+        self.assertEqual(db.propose(1, current=1, now=13.1), (None, 0.0))
+
+        # Explicit immediate commit cancels pending sensor rotation and arms cooldown
+        db.propose(3, current=0, now=15.0)
+        db.commit_immediate(15.1)
+        self.assertEqual(db.poll(current=0, now=16.0), (None, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -132,33 +132,8 @@ hl.config({
   },
 })
 
--- Instant App Switcher & App Drawer mapping with zero compositor layer fade/squash on rotation
-pcall(hl.layer_rule, { match = { namespace = "^omamobile-switcher$" }, no_anim = true })
+-- Avoid compositor layer fade/squash on App Drawer during orientation changes
 pcall(hl.layer_rule, { match = { namespace = "^omamobile-launcher$" }, no_anim = true })
-
--- 3b. Optional 1:1 live app-window morphing plugin (hyprmorph).
---     `hl.plugin.load` is declarative in Hyprland (matching Omarchy's workspace-modes.lua):
---     it must be called on every config pass so `updateConfigPlugins` keeps the plugin
---     loaded instead of unloading & reloading in a loop. The first pass loads the plugin
---     and triggers one config reload; the second pass finds `hl.plugin.hyprmorph` and
---     applies its options without reloading again.
-local HYPRMORPH = "/usr/local/lib/hyprmorph.so"
-if path_exists(HYPRMORPH) and hl.plugin and hl.plugin.load then
-  pcall(hl.plugin.load, HYPRMORPH)
-  if hl.plugin.hyprmorph then
-    hl.config({
-      plugin = {
-        hyprmorph = {
-          enable = true,
-          touch_edge = false,
-          card_rounding = 24,
-        },
-      },
-    })
-    pcall(hl.animation, { leaf = "hyprmorphSettle", enabled = true, speed = 1.4, bezier = "easeOutQuint" })
-    pcall(hl.animation, { leaf = "hyprmorphHome", enabled = true, speed = 1.6, bezier = "easeOutQuint" })
-  end
-end
 
 -- 4. Start squeekboard OSK, omatel-agent, and andy-autorotate directly in zero-systemd containers
 -- (`omarchy-launch-shell` is started automatically by Omarchy's default/hypr/autostart.lua,
