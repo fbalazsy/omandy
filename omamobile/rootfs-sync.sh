@@ -126,15 +126,20 @@ fi
 
 if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json" ]]; then
     # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
-    # Vulkan 1.4 (`QSG_RENDER_LOOP=threaded`: keeps the GUI/touch thread non-blocking even
-    # under heavy Zink/Firefox GPU load and avoids Wayland lock-surface teardown crashes;
-    # `QT_QPA_PLATFORMTHEME=` avoids loading GTK3 + 4 xdg-desktop-portal daemons inside QML).
+    # Vulkan 1.4 with a single shared `QRhiVulkan` + `VkDevice` (`QSG_RENDER_LOOP=basic` +
+    # `ANDY_SHARE_QTRHI=1` + `ANDY_VK_SHARE_DEVICE=1`, implemented in `libandy_kgsl_egl.so`):
+    # drives every layer surface through 1 KGSL context instead of 9 per-window render
+    # threads/devices (saving ~75-175 MB RSS, ~20 MB KGSL VRAM, and ~17 threads while
+    # pinning the shared QRhi across WlSessionLockSurface teardown; `QT_QPA_PLATFORMTHEME=`
+    # avoids loading GTK3 + xdg-desktop-portal daemons inside QML).
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
 PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
-QSG_RENDER_LOOP=threaded
+QSG_RENDER_LOOP=basic
+ANDY_SHARE_QTRHI=1
+ANDY_VK_SHARE_DEVICE=1
 QV4_FORCE_INTERPRETER=1
 QT_QPA_PLATFORMTHEME=
 QS_DISABLE_CRASH_HANDLER=1
