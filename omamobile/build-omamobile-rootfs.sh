@@ -416,6 +416,12 @@ if [[ -f "$ANDY_STATIC_BIN" ]]; then
     sudo ln -sfn andy "$ROOTFS/usr/local/bin/nmcli"
     sudo ln -sfn andy "$ROOTFS/usr/local/bin/andy-pam-auth"
 fi
+BREEZEWAY_BIN="${BREEZEWAY_BIN:-/usr/local/bin/breezeway}"
+if [[ "${ANDY_INSTALL_BREEZEWAY:-1}" == "1" && -f "$BREEZEWAY_BIN" ]]; then
+    sudo install -m 0755 "$BREEZEWAY_BIN" "$ROOTFS/usr/local/bin/breezeway"
+    sudo mkdir -p "$ROOTFS/home/andy/.config/breezeway"
+    sudo touch "$ROOTFS/home/andy/.config/breezeway/enabled"
+fi
 gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
     "$ANDY_REPO_DIR/supervisor/pam/pam_andy.c" \
     -o "$WORK_DIR/pam_andy.so" \
