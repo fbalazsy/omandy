@@ -17,7 +17,13 @@ if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
     export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
 fi
 if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -d "$XDG_RUNTIME_DIR/hypr" ]]; then
-    HYPRLAND_INSTANCE_SIGNATURE="$(ls -t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null | head -n1 || true)"
+    for sig in $(ls -1t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null || true); do
+        if [[ -S "$XDG_RUNTIME_DIR/hypr/$sig/.socket.sock" ]] && \
+           HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl version >/dev/null 2>&1; then
+            HYPRLAND_INSTANCE_SIGNATURE="$sig"
+            break
+        fi
+    done
     export HYPRLAND_INSTANCE_SIGNATURE
 fi
 

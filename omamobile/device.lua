@@ -31,7 +31,7 @@ if home and path_exists(home .. "/.config/andy/display.lua") then
 end
 
 -- 2. Hardware GPU acceleration (DRM / Qualcomm KGSL Turnip+Zink / software fallback)
---    and single Linux IME (squeekboard). Android LatinIME stays suppressed on AndySurface.
+--    and native OSKs per world (squeekboard for Linux apps, native Android IME for Android apps).
 hl.env("PATH", "/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin")
 hl.env("AQ_BACKENDS", "wayland")
 hl.env("AQ_DMABUF_HEAP", "/dev/dma_heap/system")
