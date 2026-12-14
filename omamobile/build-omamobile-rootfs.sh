@@ -331,6 +331,12 @@ gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
     -lEGL -ldl
 sudo install -m 0755 "$WORK_DIR/libandy_kgsl_egl.so" "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
 
+# Configure libattr to skip host Android SELinux xattrs so GNU patch and
+# omamobile-omarchy-patches succeed cleanly on Android F2FS.
+if [[ -f "$ROOTFS/etc/xattr.conf" ]] && ! grep -q '^security\.selinux' "$ROOTFS/etc/xattr.conf"; then
+    printf 'security.selinux\t\tskip\t\t# managed by host SELinux\n' | sudo tee -a "$ROOTFS/etc/xattr.conf" >/dev/null
+fi
+
 # Hide desktop systemd unit helper from the phone app drawer without mutating /usr/share/applications/
 sudo mkdir -p "$ROOTFS/usr/local/share/applications"
 sudo tee "$ROOTFS/usr/local/share/applications/uuctl.desktop" >/dev/null <<'EOF'

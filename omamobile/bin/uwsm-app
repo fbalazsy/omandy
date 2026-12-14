@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Zero-systemd compatibility shim for Omarchy's `uwsm-app` calls (used by
+# `omarchy 4.5` helpers.lua `o.launch` / `o.launch_on_start`).
+# Delegates to upstream `/usr/bin/uwsm-app` on real systemd sessions; inside
+# an Android-hosted `andy` container strips uwsm flags and hands off cleanly
+# to `/usr/local/bin/omarchy-launch-app`.
+set -euo pipefail
+
+if [[ -z "${ANDY_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private" && -x /usr/bin/uwsm-app ]]; then
+    exec /usr/bin/uwsm-app "$@"
+fi
+
+while (( $# > 0 )); do
+    case "$1" in
+        -s|-t|-a|-u|-d|-p|-S|-T|-A)
+            shift 2
+            ;;
+        --slice=*|--unit-type=*|--app-id=*|--description=*|--dir=*|--property=*)
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+(( $# > 0 )) || exit 0
+if [[ -x /usr/local/bin/omarchy-launch-app ]]; then
+    exec /usr/local/bin/omarchy-launch-app -- "$@"
+fi
+exec "$@"
