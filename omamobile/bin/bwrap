@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# On Android kernels where /proc/sys/kernel/overflowuid is denied by host
+# SELinux, bubblewrap exits with "Can't read /proc/sys/kernel/overflowuid"
+# instead of a user-namespace error, preventing glycin (gdk-pixbuf2 2.44+)
+# from falling back to its unsandboxed image loaders.
+if [ ! -r /proc/sys/kernel/overflowuid ]; then
+    echo "Creating new namespace failed: Operation not permitted" >&2
+    exit 1
+fi
+exec /usr/bin/bwrap "$@"
