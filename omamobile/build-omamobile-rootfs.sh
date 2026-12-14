@@ -455,6 +455,12 @@ for helper in "$SCRIPT_DIR"/bin/*; do
     [[ -f "$helper" ]] || continue
     sudo install -m 0755 "$helper" "$ROOTFS/etc/andy/profiles/omamobile/bin/$(basename "$helper")"
 done
+if [[ -d "$SCRIPT_DIR/agents" ]]; then
+    sudo install -d -m 0755 "$ROOTFS/etc/andy/profiles/omamobile/agents/skills/andy-phone"
+    sudo install -m 0644 "$SCRIPT_DIR/agents/phone-agent-guide.md" "$ROOTFS/etc/andy/profiles/omamobile/agents/phone-agent-guide.md"
+    sudo install -m 0644 "$SCRIPT_DIR/agents/skills/andy-phone/SKILL.md" \
+        "$ROOTFS/etc/andy/profiles/omamobile/agents/skills/andy-phone/SKILL.md"
+fi
 sudo install -m 0644 "$SCRIPT_DIR/omamobile_varlink.py" "$ROOTFS/etc/andy/profiles/omamobile/omamobile_varlink.py"
 sudo install -m 0755 "$SCRIPT_DIR/andy-omamobile-autoconfig.py" "$ROOTFS/etc/andy/profiles/omamobile/andy-omamobile-autoconfig.py"
 sudo install -m 0755 "$SCRIPT_DIR/andy-autorotate.py" "$ROOTFS/etc/andy/profiles/omamobile/andy-autorotate.py"

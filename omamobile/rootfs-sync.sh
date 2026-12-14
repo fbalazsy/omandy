@@ -124,6 +124,55 @@ if [[ -d "$PROFILE_DIR/bin" ]]; then
     done
 fi
 
+# Provision on-phone agent context (`AGENTS.md` + `andy-phone` skill) for every CLI harness
+# (`agy`, `gemini`, `claude`, `codex`, `pi`, `opencode`) so local agents know how to control
+# the phone and Android apps natively via `andy-ui`, `andy call`, `~/Phone`, and `breezeway`.
+if [[ -d "$PROFILE_DIR/agents" && -d "$ROOTFS/home/andy" ]]; then
+    _install_agent_ctx() {
+        local home_dir="$1" src_dir="$2"
+        mkdir -p \
+            "$home_dir/.agents/skills/andy-phone" \
+            "$home_dir/.gemini/config/skills" \
+            "$home_dir/.claude/skills" \
+            "$home_dir/.codex" \
+            "$home_dir/.pi/agent"
+        if [[ -f "$src_dir/phone-agent-guide.md" ]]; then
+            install -m 0644 "$src_dir/phone-agent-guide.md" "$home_dir/.agents/AGENTS.md"
+            ln -sfn ".agents/AGENTS.md" "$home_dir/AGENTS.md"
+            ln -sfn ".agents/AGENTS.md" "$home_dir/GEMINI.md"
+            ln -sfn "../.agents/AGENTS.md" "$home_dir/.gemini/AGENTS.md"
+            ln -sfn "../.agents/AGENTS.md" "$home_dir/.gemini/GEMINI.md"
+            ln -sfn "../.agents/AGENTS.md" "$home_dir/.claude/CLAUDE.md"
+            ln -sfn "../.agents/AGENTS.md" "$home_dir/.codex/AGENTS.md"
+            ln -sfn "../../.agents/AGENTS.md" "$home_dir/.pi/agent/AGENTS.md"
+        fi
+        if [[ -f "$src_dir/skills/andy-phone/SKILL.md" ]]; then
+            install -m 0644 "$src_dir/skills/andy-phone/SKILL.md" \
+                "$home_dir/.agents/skills/andy-phone/SKILL.md"
+            ln -sfn "../../../.agents/skills/andy-phone" "$home_dir/.gemini/config/skills/andy-phone"
+            ln -sfn "../../.agents/skills/andy-phone" "$home_dir/.claude/skills/andy-phone"
+        fi
+    }
+    if [[ "$(id -u)" -eq 0 && -z "$ROOTFS" ]] && command -v setpriv >/dev/null 2>&1; then
+        export -f _install_agent_ctx
+        setpriv --reuid="$TARGET_UID" --regid="$TARGET_GID" --clear-groups \
+            bash -c '_install_agent_ctx "$1" "$2"' _ "/home/andy" "$PROFILE_DIR/agents" || true
+    else
+        _install_agent_ctx "$ROOTFS/home/andy" "$PROFILE_DIR/agents"
+        chown -Rh "$TARGET_UID:$TARGET_GID" \
+            "$ROOTFS/home/andy/.agents" \
+            "$ROOTFS/home/andy/AGENTS.md" \
+            "$ROOTFS/home/andy/GEMINI.md" \
+            "$ROOTFS/home/andy/.gemini/AGENTS.md" \
+            "$ROOTFS/home/andy/.gemini/GEMINI.md" \
+            "$ROOTFS/home/andy/.gemini/config/skills" \
+            "$ROOTFS/home/andy/.claude/CLAUDE.md" \
+            "$ROOTFS/home/andy/.claude/skills" \
+            "$ROOTFS/home/andy/.codex" \
+            "$ROOTFS/home/andy/.pi" 2>/dev/null || true
+    fi
+fi
+
 if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json" ]]; then
     # Run multi-surface layer-shell (`quickshell`) directly on hardware Adreno Turnip
     # Vulkan 1.4 with a single shared `QRhiVulkan` + `VkDevice` (`QSG_RENDER_LOOP=basic` +

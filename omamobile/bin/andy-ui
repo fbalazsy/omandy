@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Thin Wayland UI automation wrapper for on-phone agents over stock tools
+# (`grim`, `wlrctl`, `wtype`, `hyprctl`, `andy`, `andy-app-window`).
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    # Prefer Hyprland's own socket (non-symlink, typically wayland-1) over the
+    # host display bridge symlink (wayland-0 -> /run/andy/wayland-0).
+    for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
+        if [[ -S "$sock" && ! -L "$sock" ]]; then
+            WAYLAND_DISPLAY="$(basename "$sock")"
+            break
+        fi
+    done
+    export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
+fi
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -d "$XDG_RUNTIME_DIR/hypr" ]]; then
+    HYPRLAND_INSTANCE_SIGNATURE="$(ls -t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null | head -n1 || true)"
+    export HYPRLAND_INSTANCE_SIGNATURE
+fi
+
+monitor_scale() {
+    hyprctl monitors -j 2>/dev/null | jq -r '.[0].scale // 1' 2>/dev/null || echo 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: andy-ui <command> [args...]
+  shot [path.png]              Capture screen with grim (prints physical/logical size and scale)
+  tap [--phys] <x> <y>         Click at logical coords (or physical screenshot coords with --phys)
+  scroll <dy> [dx]             Scroll at current pointer position (positive=down, negative=up)
+  type <text>                  Type UTF-8 text into focused window (wtype)
+  key <key>                    Press a key via wlrctl keyboard (e.g. Return, BackSpace, Escape)
+  launch <android.package>     Launch or focus an Android app in a native Wayland window
+  apps                         List launchable Android apps (package<TAB>label)
+  windows                      List open Hyprland windows (class, title, geometry)
+EOF
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    shot)
+        out="${1:-/tmp/andy-ui-shot.png}"
+        grim "$out"
+        info="$(hyprctl monitors -j 2>/dev/null | jq -r '.[0] | "physical=\(.width)x\(.height) scale=\(.scale) logical=\((.width/.scale)|floor)x\((.height/.scale)|floor)"' 2>/dev/null || true)"
+        echo "saved=$out $info"
+        ;;
+    tap)
+        phys=0
+        if [[ "${1:-}" == "--phys" ]]; then
+            phys=1
+            shift
+        fi
+        [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+        x="$1"
+        y="$2"
+        if [[ "$phys" -eq 1 ]]; then
+            scale="$(monitor_scale)"
+            read -r x y < <(awk -v x="$x" -v y="$y" -v s="$scale" 'BEGIN { printf "%d %d\n", int(x/s + 0.5), int(y/s + 0.5) }')
+        fi
+        wlrctl pointer move -4000 -4000
+        wlrctl pointer move "$x" "$y"
+        wlrctl pointer click left
+        echo "tapped logical=${x},${y}"
+        ;;
+    scroll)
+        [[ $# -ge 1 ]] || { usage >&2; exit 2; }
+        wlrctl pointer scroll "$1" "${2:-0}"
+        ;;
+    type)
+        [[ $# -ge 1 ]] || { usage >&2; exit 2; }
+        wtype -- "$*"
+        ;;
+    key)
+        [[ $# -ge 1 ]] || { usage >&2; exit 2; }
+        wlrctl keyboard type "$1"
+        ;;
+    launch)
+        pkg="${1:-}"
+        [[ -n "$pkg" ]] || { usage >&2; exit 2; }
+        win_class="andy-android-${pkg}"
+        if hyprctl clients -j 2>/dev/null | jq -e --arg c "$win_class" '.[] | select(.class == $c)' >/dev/null 2>&1; then
+            hyprctl dispatch "focuswindow class:^${win_class}$" >/dev/null 2>&1 || true
+            echo "focused $pkg ($win_class)"
+        else
+            setsid -f /usr/local/bin/andy-app-window "$pkg" >/dev/null 2>&1 </dev/null
+            echo "launched $pkg"
+        fi
+        ;;
+    apps)
+        andy call org.andy.Apps.List '{}' | jq -r '.apps[] | select(.launchable == true) | "\(.package)\t\(.label)"' | sort
+        ;;
+    windows)
+        hyprctl clients -j | jq -r '.[] | "\(.workspace.id)\t\(.class)\t\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])\t\(.title)"'
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        echo "andy-ui: unknown command '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

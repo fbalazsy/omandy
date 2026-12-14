@@ -754,6 +754,13 @@ def patch_launcher_qml(rootfs: pathlib.Path, bottom_inset: int = 0) -> bool:
                 "running: (root.fingerOnDrawer && root.progress > 0) || settle.running",
                 "running: root.warm || root.fingerOnDrawer || settle.running",
             )
+        # Skip synchronous refreshApps() during gesture-open when the app list is
+        # already populated (onAppsChanged keeps it fresh), so settleTo() starts
+        # with zero main-thread stall under QV4 interpreter mode.
+        old_open_refresh = "    query = typeof payload.query === \"string\" ? payload.query : \"\"\n    refreshApps()"
+        new_open_refresh = "    query = typeof payload.query === \"string\" ? payload.query : \"\"\n    if (!gesture || query !== \"\" || apps.length === 0) refreshApps()"
+        if old_open_refresh in t:
+            t = t.replace(old_open_refresh, new_open_refresh, 1)
         if 'isPluginOpen("omamobile.quicksettings")' not in t:
             old1 = "if (recents || root.opened) return"
             new1 = 'if (recents || root.opened || (root.shell && typeof root.shell.isPluginOpen === "function" && root.shell.isPluginOpen("omamobile.quicksettings"))) return'
@@ -763,6 +770,43 @@ def patch_launcher_qml(rootfs: pathlib.Path, bottom_inset: int = 0) -> bool:
                 t = t.replace(old1, new1, 1).replace(old2, new2, 1)
         if t != orig:
             _write_file(lp, t)
+            _clear_qml_cache(rootfs)
+            changed = True
+    # Make home-screen DrawerSwipe engage immediately (dragThreshold: 4 and
+    # initial gestureMove on activation instead of waiting for a second motion event).
+    for rel in (
+        "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml",
+        "home/andy/.config/omarchy/plugins/omamobile.home/DrawerSwipe.qml",
+    ):
+        dp = rootfs / rel
+        if not dp.is_file():
+            continue
+        t = dp.read_text(encoding="utf-8")
+        orig = t
+        if "dragThreshold:" not in t and "xAxis.enabled: false" in t:
+            t = t.replace(
+                "      xAxis.enabled: false\n",
+                "      xAxis.enabled: false\n      dragThreshold: 4\n",
+                1,
+            )
+        old_begin = (
+            "          if (up) {\n"
+            "            try { linked = !!swipe.drawer && swipe.drawer.gestureBegin() === true } catch (e) { linked = false }\n"
+            "          }"
+        )
+        new_begin = (
+            "          if (up) {\n"
+            "            swipe.travel = Math.max(0, centroid.scenePressPosition.y - centroid.scenePosition.y)\n"
+            "            try {\n"
+            "              linked = !!swipe.drawer && swipe.drawer.gestureBegin() === true\n"
+            "              if (linked && swipe.travel > 0) swipe.drawer.gestureMove(swipe.travel)\n"
+            "            } catch (e) { linked = false }\n"
+            "          }"
+        )
+        if old_begin in t:
+            t = t.replace(old_begin, new_begin, 1)
+        if t != orig:
+            _write_file(dp, t)
             _clear_qml_cache(rootfs)
             changed = True
     return changed
