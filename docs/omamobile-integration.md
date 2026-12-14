@@ -11,7 +11,7 @@ Everything in `omamobile/` is device-agnostic adapter configuration (proposed up
 - **`lenses.example.toml`** — example camera lens mapping for `omacam` over `libcamera` (`/andy/camera/<id>`).
 - **`andy-autorotate.py`** — automatic portrait/landscape rotation (including landscape games).
 - **`andy-omamobile-autoconfig.py`** — first-boot generator for display, bar cutout and lens configuration from `org.andy.System.GetHardware` and `org.andy.Camera.List`.
-- **`omamobile_varlink.py`** — minimal Varlink client used by the adapter's Python helpers (QuickSettings volume, ringer, location, NFC, fingerprint, power profile and mobile network state).
+- **`omamobile_varlink.py`** — minimal Varlink client used by `andy-omamobile-autoconfig.py` (runtime UI helpers in `omamobile/bin/` call the static `andy` CLI directly).
 - **`profile.sh` & `screen-hook.sh`** — session hook (`ANDY_PROFILE=omamobile`) and freeze/thaw lockscreen hook.
 - **`build-omamobile-rootfs.sh` & `rootfs-sync.sh`** — builds and updates the Arch Linux ARM rootfs in `/data/andy/arch`, automatically installing optional per-device `display.lua`, `shell.toml`, `bar-cutout.json`, and `lenses.toml` generated during `BRINGUP.md`.
 

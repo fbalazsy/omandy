@@ -22,7 +22,6 @@ import tempfile
 import urllib.request
 
 VALID_KINDS = {
-    "patch_rootfs",
     "omamobile-shell-files",
     "omarchy-patch",
     "cargo-bin",
@@ -372,8 +371,6 @@ def main(argv: list[str] | None = None) -> int:
     for entry in prs:
         kind = entry["kind"]
         if only_set and entry["id"] not in only_set and kind not in only_set:
-            continue
-        if kind == "patch_rootfs":
             continue
         if args.skip_native_builds and kind in ("cargo-bin", "hyprland-pkg", "qt6-declarative-pkg"):
             print(f"  skip {entry['id']} (--skip-native-builds)")

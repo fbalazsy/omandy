@@ -13,6 +13,7 @@ RAW_ROOTFS="${1:?Usage: rootfs-sync.sh <rootfs_dir> [uid] [gid]}"
 ROOTFS="${RAW_ROOTFS%/}"
 TARGET_UID="${2:-10500}"
 TARGET_GID="${3:-10500}"
+HOME_DIR="${ANDY_HOME_DIR:-/home/andy}"
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEVICE_DIR=""
 if [[ -n "${ANDY_DEVICE:-}" && -d "$PROFILE_DIR/../devices/${ANDY_DEVICE}" ]]; then
@@ -31,9 +32,9 @@ SYNC_STAMP_FILE="$ROOTFS/var/lib/andy/.rootfs-sync.stamp"
 SYNC_STAMP_VAL=""
 if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
     SYNC_STAMP_VAL=$(
-        printf 'uid=%s gid=%s dev=%s mode=%s inset=%s\n' \
+        printf 'uid=%s gid=%s dev=%s mode=%s\n' \
             "$TARGET_UID" "$TARGET_GID" "${ANDY_DEVICE:-}" \
-            "${ANDY_DISPLAY_MODE:-}" "${ANDY_BOTTOM_CORNER_INSET:-0}"
+            "${ANDY_DISPLAY_MODE:-}"
         for f in \
             "$PROFILE_DIR/rootfs-sync.sh" \
             "$PROFILE_DIR/patch_rootfs.py" \
@@ -50,6 +51,7 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
             ${DEVICE_DIR:+"$DEVICE_DIR/display.lua"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/bar-cutout.json"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/screen-corners.json"} \
+            ${DEVICE_DIR:+"$DEVICE_DIR/shell.toml"} \
             ${DEVICE_DIR:+"$DEVICE_DIR/lenses.toml"} \
             /system_ext/etc/andy/libandy_kgsl_egl.so \
             /system_ext/etc/andy/andy_drv_video.so \
@@ -102,9 +104,6 @@ if [[ -x "$ROOTFS/usr/local/bin/andy" ]]; then
     ln -sf andy "$ROOTFS/usr/local/bin/andy-pam-auth"
 fi
 
-# Remove retired PipeWire drop-in and experimental compositor plugin if present from older installs.
-rm -f "$ROOTFS/etc/pipewire/pipewire.conf.d/10-omandy-aaudio.conf" "$ROOTFS/usr/local/lib/hyprmorph.so"
-
 # Disable PipeWire client module-rt on Android KGSL kernels where
 # libpipewire-module-rt triggers SIGKILL in direct-KGSL Vulkan clients
 # (keeps full PipeWire audio, volume, and stream routing intact).
@@ -136,15 +135,17 @@ if [[ -d "$PROFILE_DIR/agents" && -d "$ROOTFS/home/andy" ]]; then
             "$home_dir/.claude/skills" \
             "$home_dir/.codex" \
             "$home_dir/.pi/agent"
-        if [[ -f "$src_dir/phone-agent-guide.md" ]]; then
+        if [[ -f "$src_dir/phone-agent-guide.md" && ! -f "$home_dir/.agents/AGENTS.md" ]]; then
             install -m 0644 "$src_dir/phone-agent-guide.md" "$home_dir/.agents/AGENTS.md"
-            ln -sfn ".agents/AGENTS.md" "$home_dir/AGENTS.md"
-            ln -sfn ".agents/AGENTS.md" "$home_dir/GEMINI.md"
-            ln -sfn "../.agents/AGENTS.md" "$home_dir/.gemini/AGENTS.md"
-            ln -sfn "../.agents/AGENTS.md" "$home_dir/.gemini/GEMINI.md"
-            ln -sfn "../.agents/AGENTS.md" "$home_dir/.claude/CLAUDE.md"
-            ln -sfn "../.agents/AGENTS.md" "$home_dir/.codex/AGENTS.md"
-            ln -sfn "../../.agents/AGENTS.md" "$home_dir/.pi/agent/AGENTS.md"
+        fi
+        if [[ -f "$home_dir/.agents/AGENTS.md" ]]; then
+            [[ -e "$home_dir/AGENTS.md" || -L "$home_dir/AGENTS.md" ]] || ln -sfn ".agents/AGENTS.md" "$home_dir/AGENTS.md"
+            [[ -e "$home_dir/GEMINI.md" || -L "$home_dir/GEMINI.md" ]] || ln -sfn ".agents/AGENTS.md" "$home_dir/GEMINI.md"
+            [[ -e "$home_dir/.gemini/AGENTS.md" || -L "$home_dir/.gemini/AGENTS.md" ]] || ln -sfn "../.agents/AGENTS.md" "$home_dir/.gemini/AGENTS.md"
+            [[ -e "$home_dir/.gemini/GEMINI.md" || -L "$home_dir/.gemini/GEMINI.md" ]] || ln -sfn "../.agents/AGENTS.md" "$home_dir/.gemini/GEMINI.md"
+            [[ -e "$home_dir/.claude/CLAUDE.md" || -L "$home_dir/.claude/CLAUDE.md" ]] || ln -sfn "../.agents/AGENTS.md" "$home_dir/.claude/CLAUDE.md"
+            [[ -e "$home_dir/.codex/AGENTS.md" || -L "$home_dir/.codex/AGENTS.md" ]] || ln -sfn "../.agents/AGENTS.md" "$home_dir/.codex/AGENTS.md"
+            [[ -e "$home_dir/.pi/agent/AGENTS.md" || -L "$home_dir/.pi/agent/AGENTS.md" ]] || ln -sfn "../../.agents/AGENTS.md" "$home_dir/.pi/agent/AGENTS.md"
         fi
         if [[ -f "$src_dir/skills/andy-phone/SKILL.md" ]]; then
             install -m 0644 "$src_dir/skills/andy-phone/SKILL.md" \
@@ -182,7 +183,7 @@ if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json"
     # pinning the shared QRhi across WlSessionLockSurface teardown; `QT_QPA_PLATFORMTHEME=`
     # avoids loading GTK3 + xdg-desktop-portal daemons inside QML).
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
-PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
@@ -207,7 +208,7 @@ QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
-PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 LD_PRELOAD=
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.aarch64.json
 NODEVICE_SELECT=1
@@ -233,8 +234,8 @@ MESA_DISK_CACHE_SINGLE_FILE=1
 QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 else
-    cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<'SHENV_EOF'
-PATH=/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+    cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
+PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
 QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
 QV4_FORCE_INTERPRETER=1
@@ -328,17 +329,15 @@ if [[ -d "$ROOTFS/etc/sudoers.d" ]]; then
     chown -R 0:0 "$ROOTFS/etc/sudoers.d" 2>/dev/null || true
 fi
 
-# 3. Run all idempotent QML, shell, Squeekboard, Firefox, and launcher adaptations in one Python pass.
+# 3. Run idempotent container-hygiene adaptations in one Python pass.
 # On Android hosts python3 is not in /system/bin; fall back to the container's python3 via chroot.
 if [[ -f "$PROFILE_DIR/patch_rootfs.py" ]]; then
     if command -v python3 >/dev/null 2>&1; then
         ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
-        ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
             python3 "$PROFILE_DIR/patch_rootfs.py" "${ROOTFS:-/}" "$TARGET_UID" "$TARGET_GID"
     elif [[ -x "$ROOTFS/usr/bin/python3" ]]; then
         cp -f "$PROFILE_DIR/patch_rootfs.py" "$ROOTFS/tmp/.andy-patch-rootfs.py"
         ANDY_DISPLAY_MODE="${ANDY_DISPLAY_MODE:-}" \
-        ANDY_BOTTOM_CORNER_INSET="${ANDY_BOTTOM_CORNER_INSET:-0}" \
             chroot "${ROOTFS:-/}" /usr/bin/python3 /tmp/.andy-patch-rootfs.py / "$TARGET_UID" "$TARGET_GID"
         rm -f "$ROOTFS/tmp/.andy-patch-rootfs.py"
     fi

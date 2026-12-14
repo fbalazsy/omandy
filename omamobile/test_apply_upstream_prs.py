@@ -20,10 +20,39 @@ SPEC.loader.exec_module(MOD)
 class ApplyUpstreamPrsTest(unittest.TestCase):
     def test_real_manifest_is_valid_and_disjoint(self) -> None:
         prs = MOD.load_manifest(MANIFEST_PATH)
-        self.assertGreaterEqual(len(prs), 10)
+        self.assertEqual(len(prs), 10)
         ids = {e["id"] for e in prs}
-        for required in ("omamobile-1354", "omamobile-1384", "omamobile-1404", "omamobile-1405", "omamobile-1435", "omatel-6", "omaphone-5", "omarchy-23159"):
+        for required in (
+            "omamobile-1354",
+            "omamobile-1384",
+            "omamobile-1404",
+            "omamobile-1405",
+            "omamobile-1435",
+            "omatel-6",
+            "omaphone-5",
+            "omarchy-23045",
+            "omarchy-23159",
+            "omarchy-23162",
+        ):
             self.assertIn(required, ids)
+        for retired in ("omamobile-1353", "omamobile-1371"):
+            self.assertNotIn(retired, ids)
+        for entry in prs:
+            self.assertNotEqual(entry["kind"], "patch_rootfs")
+        by_id = {e["id"]: e for e in prs}
+        for oid in ("omarchy-23045", "omarchy-23159", "omarchy-23162"):
+            self.assertEqual(by_id[oid]["kind"], "omarchy-patch")
+            self.assertTrue(by_id[oid]["include_prefixes"])
+
+    def test_validate_rejects_removed_patch_rootfs_kind(self) -> None:
+        bad = [
+            {
+                "id": "legacy", "repo": "o/r", "pr": 1, "fork": "f/r", "head_sha": "a" * 40,
+                "kind": "patch_rootfs", "summary": "removed",
+            }
+        ]
+        with self.assertRaises(ValueError):
+            MOD.validate_manifest(bad)
 
     def test_validate_rejects_overlapping_shell_targets(self) -> None:
         sha = "a" * 40

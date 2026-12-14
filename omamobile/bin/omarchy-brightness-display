@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Prevent nested Wayland DPMS blanking when Android PowerManager owns physical OLED power.
+if [[ -n "${ANDY_RUNTIME_DIR:-}" && "${1:-}" == "off" ]]; then
+    exit 0
+fi
+exec /usr/share/omarchy/bin/omarchy-brightness-display "$@"

@@ -25,14 +25,14 @@ hl.config({
 if path_exists("/etc/andy/display.lua") then
   dofile("/etc/andy/display.lua")
 end
-local home = os.getenv("HOME")
-if home and path_exists(home .. "/.config/andy/display.lua") then
+local home = os.getenv("HOME") or "/home/andy"
+if path_exists(home .. "/.config/andy/display.lua") then
   dofile(home .. "/.config/andy/display.lua")
 end
 
 -- 2. Hardware GPU acceleration (DRM / Qualcomm KGSL Turnip+Zink / software fallback)
 --    and native OSKs per world (squeekboard for Linux apps, native Android IME for Android apps).
-hl.env("PATH", "/home/andy/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin")
+hl.env("PATH", home .. "/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin")
 hl.env("AQ_BACKENDS", "wayland")
 hl.env("AQ_DMABUF_HEAP", "/dev/dma_heap/system")
 hl.env("QT_QPA_PLATFORM", "wayland")
@@ -87,7 +87,7 @@ end
 hl.config({
   debug = {
     damage_tracking = 1,
-    disable_logs = not path_exists("/home/andy/Phone/Download/.andy-debug-log"),
+    disable_logs = not path_exists(home .. "/.local/state/omamobile/hypr-debug"),
   },
   render = {
     cm_enabled = false,
@@ -116,25 +116,11 @@ hl.config({
       enabled = false,
     },
   },
-  animations = {
-    enabled = true,
-    bezier = { "snappy, 0.2, 0.95, 0.2, 1.0" },
-    animation = {
-      "windows, 1, 2.5, snappy",
-      "windowsOut, 1, 2.0, snappy",
-      "layers, 1, 2.0, snappy",
-      "fade, 1, 2.0, snappy",
-      "workspaces, 1, 2.5, snappy",
-    },
-  },
   xwayland = {
     enabled = true,
     force_zero_scaling = true,
   },
 })
-
--- Avoid compositor layer fade/squash on App Drawer during orientation changes
-pcall(hl.layer_rule, { match = { namespace = "^omamobile-launcher$" }, no_anim = true })
 
 -- 4. Start omatel-agent and andy-autorotate directly in zero-systemd containers
 -- (`omarchy-launch-shell` and `omamobile-osk` / `squeekboard` are already started by

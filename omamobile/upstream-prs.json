@@ -3,24 +3,6 @@
   "description": "Active upstream PRs actively used and tested by omandy on Android hardware. Applied by default during build-omamobile-rootfs.sh (ANDY_APPLY_UPSTREAM_PRS=1). Remove entries immediately once upstream merges them.",
   "prs": [
     {
-      "id": "omamobile-1353",
-      "repo": "derekross/omamobile",
-      "pr": 1353,
-      "fork": "fbalazsy/omamobile",
-      "head_sha": "55c8a27641cb0a11b5c565c37706fb379b351476",
-      "kind": "patch_rootfs",
-      "summary": "Lockscreen notification tap-to-open after unlock and clock backdrop (applied by patch_rootfs.py until merged)"
-    },
-    {
-      "id": "omamobile-1371",
-      "repo": "derekross/omamobile",
-      "pr": 1371,
-      "fork": "fbalazsy/omamobile",
-      "head_sha": "1471e8ef7b6ce781fa13ec2d2c2905ca240c8864",
-      "kind": "patch_rootfs",
-      "summary": "Gate TimePanel seconds SystemClock on opened state (applied by patch_rootfs.py until merged)"
-    },
-    {
       "id": "omamobile-1354",
       "repo": "derekross/omamobile",
       "pr": 1354,
@@ -143,8 +125,11 @@
       "pr": 23045,
       "fork": "fbalazsy/omarchy",
       "head_sha": "3d302a9b4c41d814b58b5d2e82990d4f396b7302",
-      "kind": "patch_rootfs",
-      "summary": "Menu.qml 120 Hz touch scroll and hover guard (applied by patch_rootfs.py until merged)"
+      "kind": "omarchy-patch",
+      "summary": "Menu.qml 120 Hz touch scroll and hover guard",
+      "include_prefixes": [
+        "shell/plugins/menu/Menu.qml"
+      ]
     },
     {
       "id": "omarchy-23159",
@@ -152,8 +137,11 @@
       "pr": 23159,
       "fork": "fbalazsy/omarchy",
       "head_sha": "b55442a3fb08031df5ead6dde6b3311358020e9f",
-      "kind": "patch_rootfs",
-      "summary": "Toast.qml touch hold expiry pause and swipe dismissal (applied by patch_rootfs.py until merged)"
+      "kind": "omarchy-patch",
+      "summary": "Toast.qml touch hold expiry pause and swipe dismissal",
+      "include_prefixes": [
+        "shell/plugins/notifications/Toast.qml"
+      ]
     },
     {
       "id": "omarchy-23162",
@@ -161,8 +149,11 @@
       "pr": 23162,
       "fork": "fbalazsy/omarchy",
       "head_sha": "b4747dbf06e690efbc918299de999800fb3e7bff",
-      "kind": "patch_rootfs",
-      "summary": "Disable Quickshell detailed runtime logs while keeping idle_notify diagnostics (applied by patch_rootfs.py until merged)"
+      "kind": "omarchy-patch",
+      "summary": "Disable Quickshell detailed runtime logs while keeping idle_notify diagnostics",
+      "include_prefixes": [
+        "bin/omarchy-launch-shell"
+      ]
     }
   ]
 }

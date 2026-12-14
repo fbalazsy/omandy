@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Auto-discover WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE in zero-systemd containers
+# before delegating to upstream /usr/share/omarchy/bin/omarchy-shell.
+export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -d "$runtime_dir/hypr" ]]; then
+    for hs in "$runtime_dir"/hypr/*/.socket.sock; do
+        [[ -S "$hs" ]] || continue
+        sig="${hs%/.socket.sock}"
+        export HYPRLAND_INSTANCE_SIGNATURE="${sig##*/}"
+        break
+    done
+fi
+cur_id=$(printf '%s\n%s' "$OMARCHY_PATH/shell" "${WAYLAND_DISPLAY:-}" | md5sum | cut -c1-16)
+if [[ ! -S "$runtime_dir/omarchy-shell-$cur_id.sock" ]]; then
+    for wl in "$runtime_dir"/wayland-[0-9]*; do
+        [[ -S "$wl" ]] || continue
+        wl_name="${wl##*/}"
+        cand_id=$(printf '%s\n%s' "$OMARCHY_PATH/shell" "$wl_name" | md5sum | cut -c1-16)
+        if [[ -S "$runtime_dir/omarchy-shell-$cand_id.sock" ]]; then
+            export WAYLAND_DISPLAY="$wl_name"
+            break
+        fi
+    done
+fi
+exec /usr/share/omarchy/bin/omarchy-shell "$@"

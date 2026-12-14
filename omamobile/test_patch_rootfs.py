@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Unit tests for `patch_rootfs.py` idempotence and `omamobile/bin/*` runtime helpers."""
+"""Unit tests for `patch_rootfs.py` container hygiene and `omamobile/bin/*` runtime helpers."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -34,373 +35,26 @@ class TestPatchRootfs(unittest.TestCase):
     def _seed_synthetic_rootfs(self, root: pathlib.Path) -> None:
         (root / "home/andy").mkdir(parents=True, exist_ok=True)
         _write(root, "home/andy/.config/hypr/monitors.lua", 'output = ""\nmode = "preferred"\n')
-        _write(
-            root,
-            "home/andy/.local/state/omarchy/notifications/live.json",
-            '[{"body":"Please install a Chromium-based browser"}]\n',
-        )
-        _write(
-            root,
-            "home/andy/.local/state/omarchy/notifications/old.json",
-            '{"body":"Chromium-based browser required"}\n',
-        )
-        _write(
-            root,
-            "usr/share/omarchy/bin/omarchy-brightness-display",
-            '#!/usr/bin/env bash\nif [[ $step == "off" ]]; then\n  hyprctl dispatch dpms disable\nfi\n',
-            0o755,
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/lock/Service.qml",
-            (
-                "QtObject {\n"
-                "  property int backgroundVersion: 0\n"
-                "  function runBlank() {\n"
-                "    markDark()\n"
-                "  }\n"
-                "  Component {\n"
-                "        keypad: root.keypad\n"
-                "  }\n"
-                "  function finish() {\n"
-                "    sessionLock.locked = false\n"
-                '    logEvent("unlocked")\n'
-                "  }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/lock/LockGlance.js",
-            "function map(e) {\n  return {\n      file: NotificationLogic.popupFileName(e)\n    })\n}\n",
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/lock/LockView.qml",
-            (
-                "Item {\n"
-                "  signal wakeRequested()\n"
-                "      layer.enabled: true\n"
-                "      layer.smooth: true\n"
-                "      layer.textureSize: Qt.size(540, 1080)\n"
-                "      blurMax: 32\n"
-                "      blurMultiplier: 1.0\n"
-                '      running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0\n'
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/lock/LockGlance.qml",
-            (
-                "Item {\n"
-                "  function clear() {\n"
-                "    expanded = ({})\n"
-                "  }\n"
-                "  function toggleCard(file) {}\n"
-                "  Column {\n"
-                "        id: header\n"
-                "        anchors.horizontalCenter: parent.horizontalCenter\n"
-                "  }\n"
-                "  MouseArea {\n"
-                "          var control = glanceMedia.visible ? glanceMedia.buttonAt(swipe, mouse.x, mouse.y) : null\n"
-                "          if (control) {\n"
-                "            glanceMedia.run(control.action)\n"
-                "            return\n"
-                "          }\n"
-                "    onCardClicked: glance.toggleCard(modelData.file)\n"
-                "  }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/services/idle/Service.qml",
-            (
-                "QtObject {\n"
-                "  enabled: root.ready && !root.idleRearming\n"
-                "  onFirstIdleTimeoutSecondsChanged: { idleRearming = true; idleRearmTimer.restart() }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/shell.qml",
-            (
-                "ShellRoot {\n"
-                "  property BackgroundIntro bootIntro: BackgroundIntro { host: shell }\n"
-                "  active: shell.activeBarId === shell.defaultBarId\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/Ui/BorderSurface.qml",
-            "Item { readonly property bool usesOverlayBorder: Border.needsOverlay(borderSpec) }\n",
-        )
-        _write(root, "usr/share/omarchy/shell/Ui/BorderOverlay.qml", "Shape { preferredRendererType: Shape.CurveRenderer }\n")
-        _write(root, "usr/share/omarchy/shell/Ui/SampleShape.qml", "Shape { preferredRendererType: Shape.CurveRenderer }\n")
-        _write(root, "usr/share/omarchy/shell/plugins/omarchy.dock/manifest.json", '{"id":"omarchy.dock"}\n')
-        _write(root, "usr/share/omamobile/shell/plugins/omamobile.bar/manifest.json", '{"id":"omamobile.bar"}\n')
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.bar/TimePanel.qml",
-            "Panel {\n  id: root\n  SystemClock { id: clock; precision: SystemClock.Seconds }\n}\n",
-        )
-        _write(root, "home/andy/.config/omarchy/shell.json", '{"disabledPlugins":["omarchy.menu"]}\n')
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/notifications/Service.qml",
-            (
-                "QtObject {\n"
-                "    function invokeLast(): string {\n"
-                "      var key = service.newestLive()\n"
-                '      if (!key) return "none"\n'
-                "      service.activate(key, true)\n"
-                '      return "ok"\n'
-                "    }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/notifications/Toast.qml",
-            (
-                "Item {\n"
-                "                enabled: card.hovered\n"
-                "                opacity: card.hovered ? 1 : 0\n"
-                "                anchors.margins: -Style.space(3)\n"
-                "                  cursorShape: Qt.PointingHandCursor\n"
-                "                  onClicked: card.dismissed()\n"
-                "        if (mouse.button === Qt.LeftButton) card.activated()\n"
-                "        else card.dismissed()\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml",
-            (
-                "Item {\n"
-                "  readonly property int dockHeight: inputHeight + Style.spacing.xxl * 2\n"
-                '  WlrLayershell.namespace: "omamobile-dock"\n'
-                "  requestUpdate()\n"
-                '  objectName: "drawerGrid"\n'
-                "  running: root.warm || root.fingerOnDrawer || settle.running\n"
-                "  function f() {\n"
-                "    if (recents || root.opened) return\n"
-                "    if (!recents && swipeY < -24 && root.opened) {\n"
-                "    }\n"
-                '    Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])\n'
-                "  }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.bar/Bar.qml",
-            'PanelWindow {\n      WlrLayershell.namespace: "omarchy-bar"\n}\n',
-        )
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml",
-            (
-                "Item {\n"
-                "  highlightMoveDuration: 180\n"
-                "          ScreencopyView {\n"
-                "            id: preview\n"
-                "            captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null\n"
-                "            live: true\n"
-                "          }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
-            (
-                "Scope {\n"
-                '  readonly property string pluginId: (manifest && manifest.id) || "omamobile.quicksettings"\n'
-                "  PanelWindow {\n"
-                "    function step(s) {\n"
-                "      case 2: brightness.refresh(); break\n"
-                "    }\n"
-                "    function setDnd(enabled) {\n"
-                '      dndProc.command = ["qs", "ipc", "-p", Quickshell.shellDir, "call", "notifications", "setDnd", enabled ? "on" : "off"]\n'
-                "      dndProc.running = true\n"
-                "    }\n"
-                "  QtObject {\n"
-                "    id: audio\n\n"
-                "    // PipeWire names no default sink until something uses one (a volume key\n"
-                "    // through wpctl did), which left the row \"No audio output\" after boot.\n"
-                "    // Fall back to the first audio sink until it does.\n"
-                "    readonly property var sink: Pipewire.defaultAudioSink || firstSink()\n\n"
-                "    function firstSink() {\n"
-                "      var nodes = Pipewire.nodes ? Pipewire.nodes.values : []\n"
-                "      for (var i = 0; i < nodes.length; i++) {\n"
-                "        var node = nodes[i]\n"
-                "        if (node && node.isSink && !node.isStream && node.audio) return node\n"
-                "      }\n"
-                "      return null\n"
-                "    }\n"
-                "    readonly property bool available: !!sink && !!sink.audio\n"
-                "    readonly property real volume: available ? Math.min(1, sink.audio.volume) : 0\n"
-                "    readonly property bool muted: available ? sink.audio.muted : false\n"
-                "    readonly property string icon: {\n"
-                '      if (!available) return "󰖁"\n'
-                '      if (muted) return "󰖁"\n'
-                '      if (volume >= 0.67) return "󰕾"\n'
-                '      if (volume >= 0.34) return "󰖀"\n'
-                '      return "󰕿"\n'
-                "    }\n\n"
-                "    function setVolume(value) {\n"
-                "      if (!available) return\n"
-                "      sink.audio.volume = Math.max(0, Math.min(1, value))\n"
-                "      if (sink.audio.muted && value > 0) sink.audio.muted = false\n"
-                "    }\n\n"
-                "    function toggleMute() {\n"
-                "      if (available) sink.audio.muted = !sink.audio.muted\n"
-                "    }\n"
-                "  }\n"
-                "    MouseArea {\n"
-                "      anchors.fill: parent\n"
-                "      onClicked: root.dismiss()\n"
-                "    }\n"
-                "      MouseArea { anchors.fill: parent }\n"
-                "        Flickable {\n"
-                "          id: shadeList\n"
-                "          visible: root.notifications.length > 0\n"
-                "        }\n"
-                "            SliderRow {\n"
-                "              visible: root.expanded\n"
-                "              width: parent.width\n"
-                "              icon: audio.icon\n"
-                "              value: audio.volume\n"
-                "              available: audio.available\n"
-                '              unavailableText: "No audio output"\n'
-                "              onMoved: function(value) { audio.setVolume(value) }\n"
-                "              onIconClicked: audio.toggleMute()\n"
-                "            }\n"
-                "  }\n"
-                "  component BoundTile: Tile {\n"
-                "    onClicked: if (backend) backend.toggle()\n"
-                "  }\n"
-                "}\n"
-            ),
-        )
-        _write(root, "usr/bin/omamobile-osk-watch", "#!/usr/bin/env python3\nprint('old')\n", 0o755)
-        _write(root, "usr/bin/omamobile-cell-watch", "#!/usr/bin/env python3\nprint('old')\n", 0o755)
-        _write(root, "usr/bin/omamobile-call-watch", "#!/usr/bin/env python3\nprint('old')\n", 0o755)
-        _write(root, "etc/xdg/autostart/localsearch-3.desktop", "[Desktop Entry]\nName=LocalSearch\n")
-        _write(root, "usr/share/omamobile/shell/plugins/omamobile.update/manifest.json", '{"keepLoaded": true}\n')
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh",
-            (
-                "#!/bin/sh\n"
-                't() { "$@"; }\n'
-                'have() { command -v "$1" >/dev/null 2>&1; }\n'
-                "state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}\n"
-                'if have omamobile-sit && [ -r "$state" ] && have python3; then\n'
-                '  echo "data=on"\n'
-                "else\n"
-                '  echo "data=none"\n'
-                "fi\n"
-            ),
-            0o755,
-        )
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.quicksettings/TilesModel.js",
-            'var tiles = ["mobile-data", "rotation-lock", "airplane", "location", "wifi"];\n',
-        )
-        _write(
-            root,
-            "usr/share/omamobile/squeekboard/keyboards/us.yaml",
-            'buttons:\n  BackSpace:\n    icon: "edit-clear-symbolic"\n',
-        )
-        _write(root, "usr/share/omarchy/bin/omarchy-shell", "#!/bin/sh\necho ok\n", 0o755)
-        _write(root, "usr/share/omarchy/shell/Commons/Color.qml", "QtObject {\n  property string name: ''\n}\n")
-        (root / "usr/lib/firefox").mkdir(parents=True, exist_ok=True)
-        _write(root, "usr/lib/firefox/distribution/policies.json", "{}\n")
-        _write(root, "usr/bin/omarchy-launch-webapp", '#!/bin/bash\nexec chromium --app="$1"\n', 0o755)
+        _write(root, "home/andy/.config/omarchy/shell.json", '{"disabledPlugins":["omarchy.remote-session"]}\n')
         _write(root, "usr/share/applications/uuctl.desktop", "[Desktop Entry]\nName=uuctl\n")
+        _write(root, "etc/xdg/autostart/localsearch-3.desktop", "[Desktop Entry]\nName=LocalSearch\n")
+        _write(root, "home/andy/.local/share/applications/andy-android-uri.desktop", "[Desktop Entry]\n")
         _write(
             root,
-            "usr/bin/omamobile-launch",
-            '#!/usr/bin/env python3\ndef matchers(app_id, entry):\n    """(window classes, web-app host) that mean this app is already open."""\n    return set(), None\n',
-            0o755,
-        )
-        _write(root, "usr/local/bin/uwsm-app", '#!/usr/bin/env bash\nexec "$@"\n', 0o755)
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.fingerprint/Fingerprint.qml",
-            "Item {\n  Timer {\n    interval: root.screenOpen ? 500 : 2000\n    repeat: true\n    running: root.shown || root.screenOpen || (root.sensor === null && root.stackInstalled)\n  }\n}\n",
-        )
-        _write(
-            root,
-            "usr/share/omamobile/shell/plugins/omamobile.home/owl/OwlScheduler.qml",
-            (
-                "Item {\n"
-                "  id: scheduler\n"
-                "  property bool paused: false\n"
-                "  property var clients: []\n"
-                "  readonly property bool framing: frames.running\n"
-                "  Timer {\n"
-                "    id: seconds\n"
-                "    running: true\n"
-                "  }\n"
-                "  Timer {\n"
-                "    id: frames\n"
-                "    running: !scheduler.paused && scheduler.framesWanted\n"
-                "  }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/share/omarchy/shell/plugins/menu/Menu.qml",
-            (
-                "Item {\n"
-                "  function selectFromPointer(index, item, mouse) {\n"
-                "    if (!pointerGate.moved(item, mouse)) return\n"
-                "  }\n"
-                "  Item {\n"
-                "          ListView {\n"
-                "            id: resultList\n"
-                "            anchors.fill: parent\n"
-                "            model: displayModel\n"
-                "            clip: true\n"
-                "          }\n"
-                "  }\n"
-                "}\n"
-            ),
-        )
-        _write(
-            root,
-            "usr/bin/omarchy-launch-shell",
-            (
-                "#!/bin/bash\n"
-                "run_shell() {\n"
-                "  local startup_background\n"
-                "  local -a device_env=()\n"
-                '  startup_background=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null)\n'
-                '  env "${device_env[@]}" \\\n'
-                '    systemd-cat -t omarchy-shell -- quickshell -n -p "$OMARCHY_PATH/shell" &\n'
-                "}\n\n"
-                "compositor_alive() {\n"
-                "  return 0\n"
-                "}\n"
-            ),
+            "home/andy/.config/mimeapps.list",
+            "[Default Applications]\nx-scheme-handler/https=andy-android-uri.desktop\n",
         )
 
-    def test_patch_all_applies_and_is_idempotent(self) -> None:
+    def test_patch_all_applies_idempotently_and_never_mutates_system_files(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             self._seed_synthetic_rootfs(root)
 
-            first = MOD.patch_all(root, uid=os.getuid(), gid=os.getgid(), display_mode="1080x2400@120", bottom_inset=16)
-            self.assertTrue(all(first.values()), f"Expected all patches to apply on first run, got: {first}")
+            uuctl_orig = (root / "usr/share/applications/uuctl.desktop").read_bytes()
+            ls_orig = (root / "etc/xdg/autostart/localsearch-3.desktop").read_bytes()
+
+            first = MOD.patch_all(root, uid=os.getuid(), gid=os.getgid(), display_mode="1080x2400@120")
+            self.assertTrue(all(first.values()), f"Expected all hygiene steps to apply on first run, got: {first}")
 
             # Snapshot file contents after first pass
             snap1 = {
@@ -409,7 +63,7 @@ class TestPatchRootfs(unittest.TestCase):
                 if p.is_file() and not p.is_symlink()
             }
 
-            second = MOD.patch_all(root, uid=os.getuid(), gid=os.getgid(), display_mode="1080x2400@120", bottom_inset=16)
+            second = MOD.patch_all(root, uid=os.getuid(), gid=os.getgid(), display_mode="1080x2400@120")
             self.assertFalse(any(second.values()), f"Expected zero changes on second run, got: {second}")
 
             snap2 = {
@@ -419,98 +73,32 @@ class TestPatchRootfs(unittest.TestCase):
             }
             self.assertEqual(snap1, snap2)
 
-            # Spot-check key invariants
+            # Packaged system files stay completely untouched
+            self.assertEqual((root / "usr/share/applications/uuctl.desktop").read_bytes(), uuctl_orig)
+            self.assertEqual((root / "etc/xdg/autostart/localsearch-3.desktop").read_bytes(), ls_orig)
+
+            # Clean overrides and user hygiene applied
             self.assertIn('mode = "1080x2400@120"', (root / "home/andy/.config/hypr/monitors.lua").read_text())
             self.assertIn('output = "WAYLAND-1"', (root / "home/andy/.config/hypr/monitors.lua").read_text())
+            shell_cfg = json.loads((root / "home/andy/.config/omarchy/shell.json").read_text())
+            self.assertEqual(shell_cfg["disabledPlugins"], ["omamobile.fingerprint", "omarchy.remote-session"])
+            self.assertIn("NoDisplay=true", (root / "usr/local/share/applications/uuctl.desktop").read_text())
+            self.assertIn("Hidden=true", (root / "home/andy/.config/autostart/localsearch-3.desktop").read_text())
             self.assertTrue((root / "home/andy/.local/state/omarchy/done/first-run-user").is_file())
-            self.assertFalse((root / "home/andy/.local/state/omarchy/notifications/old.json").exists())
-            qs = (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml").read_text()
-            self.assertIn("andy-ipc-inproc-v15", qs)
-            self.assertIn("andy-bottom-swipe-dismiss", qs)
-            self.assertIn("andy-bottom-edge-dismiss-v3", qs)
-            self.assertLess(qs.index("bottomDismissStrip"), qs.index("component BoundTile:"))
-            self.assertIn("andy-audio-ringer-v1", qs)
-            self.assertIn("omarchy-audio-output-volume", qs)
-            sw = (root / "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml").read_text()
-            self.assertNotIn("live: true", sw)
-            self.assertNotIn("hyprmorph", sw)
-            self.assertNotIn("andy-switcher-instant", sw)
-            self.assertNotIn("andy-switcher-resident", sw)
-            self.assertTrue((root / "usr/bin/omamobile-call-watch.py").is_file())
-            self.assertIn("andy-tile-state-jq-v1", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())
-            self.assertNotIn("python3 -I -c", (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh").read_text())
-            self.assertIn('"mobile-data", "hotspot"', (root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/TilesModel.js").read_text())
-            self.assertTrue((root / "usr/share/omarchy/bin/omarchy-launch-webapp").is_symlink())
-            self.assertEqual(os.readlink(root / "usr/share/omarchy/bin/omarchy-launch-webapp"), "/usr/bin/omarchy-launch-webapp")
+            self.assertFalse((root / "home/andy/.local/share/applications/andy-android-uri.desktop").exists())
+            mime = (root / "home/andy/.config/mimeapps.list").read_text()
+            self.assertIn("x-scheme-handler/tel=org.omamobile.Phone.desktop", mime)
+            self.assertIn("x-scheme-handler/sms=org.omamobile.Messages.desktop", mime)
+            self.assertNotIn("andy-android-uri.desktop", mime)
 
-    def test_purge_chromium_notifications_resets_live_json_after_first_run(self) -> None:
+    def test_shell_json_keeps_fingerprint_enabled_when_chroot_present(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            _write(root, "home/andy/.local/state/omarchy/done/first-run-user", "")
-            live = _write(
-                root,
-                "home/andy/.local/state/omarchy/notifications/live.json",
-                '[{"body":"Please install a Chromium-based browser"}]\n',
-            )
-            stale = _write(
-                root,
-                "home/andy/.local/state/omarchy/notifications/stale.json",
-                '{"body":"Chromium-based browser required"}\n',
-            )
-            self.assertTrue(MOD.purge_chromium_notifications(root, os.getuid(), os.getgid()))
-            self.assertEqual(live.read_text(encoding="utf-8"), "[]\n")
-            self.assertFalse(stale.exists())
-            self.assertFalse(MOD.purge_chromium_notifications(root, os.getuid(), os.getgid()))
-
-    def test_tile_state_upgrades_legacy_python_patch_and_runs_with_jq(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            ts = _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/tile-state.sh",
-                """#!/bin/sh
-t() { "$@"; }
-have() { command -v "$1" >/dev/null 2>&1; }
-state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}
-if have omamobile-mobile-network && [ ! -r "$state" ] && have python3; then
-  t omamobile-mobile-network status | python3 -I -c '
-import json, sys
-try:
-    s = json.load(sys.stdin)
-except Exception:
-    print("data=none"); sys.exit(0)
-d = s.get("data") or {}
-print("data=" + ("on" if d.get("enabled") else "off"))
-sig = int(s.get("signal", -1))
-print("data_signal=%d" % sig)
-words = [w for w in (str(s.get("carrier") or "").strip(), str(s.get("tech") or "").strip()) if w]
-print("data_status=" + (" ".join(words) if words else "No signal"))
-'
-elif have omamobile-sit && [ -r "$state" ] && have python3; then
-  echo "data=legacy"
-fi
-""",
-                0o755,
-            )
-            self.assertTrue(MOD.patch_tile_state_and_tiles_model(root))
-            self.assertFalse(MOD.patch_tile_state_and_tiles_model(root))
-            patched = ts.read_text(encoding="utf-8")
-            self.assertIn("andy-tile-state-jq-v1", patched)
-            self.assertNotIn("python3 -I -c", patched)
-
-            # Execute the patched tile-state.sh with a mock omamobile-mobile-network
-            mock_bin = root / "mock-bin"
-            _write(
-                mock_bin,
-                "omamobile-mobile-network",
-                '#!/bin/sh\necho \'{"data":{"enabled":true},"signal":82,"carrier":"  Orange SK ","tech":"5G"}\'\n',
-                0o755,
-            )
-            env = os.environ.copy()
-            env["PATH"] = f"{mock_bin}:{env['PATH']}"
-            env["OMAMOBILE_SIT_STATE"] = str(root / "missing-state.json")
-            r = subprocess.run(["sh", str(ts)], env=env, capture_output=True, text=True, check=True)
-            self.assertEqual(r.stdout.splitlines(), ["data=on", "data_signal=82", "data_status=Orange SK 5G"])
+            _write(root, "usr/lib/omamobile-fp/omamobile-fp-chroot", "#!/bin/sh\n", 0o755)
+            _write(root, "home/andy/.config/omarchy/shell.json", '{"disabledPlugins":[]}\n')
+            self.assertFalse(MOD.patch_shell_json(root, os.getuid(), os.getgid()))
+            shell_cfg = json.loads((root / "home/andy/.config/omarchy/shell.json").read_text())
+            self.assertEqual(shell_cfg["disabledPlugins"], [])
 
 
 class TestRuntimeBinHelpers(unittest.TestCase):
@@ -528,13 +116,7 @@ class TestRuntimeBinHelpers(unittest.TestCase):
         self._set_mock_state(
             {
                 "org.andy.Audio.GetVolume:music": {"percent": 40, "muted": False},
-                "org.andy.Audio.GetVolume:ring": {"percent": 70, "muted": False},
-                "org.andy.Audio.GetVolume:voice_call": {"percent": 60, "muted": False},
                 "org.andy.Audio.SetVolume": {"percent": 55, "muted": False},
-                "org.andy.Audio.GetRinger": {
-                    "ringer": {"mode": "vibrate", "doNotDisturb": False, "vibrateOnRing": False, "haptics": True}
-                },
-                "org.andy.Audio.SetRinger": {},
                 "org.andy.Telephony.GetState": {
                     "state": {
                         "present": True,
@@ -543,7 +125,7 @@ class TestRuntimeBinHelpers(unittest.TestCase):
                         "mobileData": True,
                         "dataRoaming": False,
                         "airplaneMode": False,
-                        "operatorName": "Orange",
+                        "operatorName": "ExampleNet",
                         "accessTechnology": "5G",
                         "signalQuality": 76,
                         "calls": [{"state": "active"}],
@@ -554,7 +136,6 @@ class TestRuntimeBinHelpers(unittest.TestCase):
                 "org.andy.Telephony.SetDataRoaming": {},
                 "org.andy.Location.GetState": {"state": {"available": True, "enabled": True}},
                 "org.andy.Location.SetEnabled": {},
-                "org.andy.Auth.GetBiometrics": {"biometrics": {"available": True, "enrolled": 2}},
                 "org.andy.Power.GetPowerSave": {"enabled": True},
                 "org.andy.Power.SetPowerSave": {},
                 "org.andy.Nfc.GetState": {"available": True, "enabled": False},
@@ -586,13 +167,15 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
     def _set_mock_state(self, state: dict) -> None:
         self.state_file.write_text(json.dumps(state), encoding="utf-8")
 
-    def _run(self, tool: str, *args: str, with_socket: bool = True) -> subprocess.CompletedProcess[str]:
+    def _run(self, tool: str, *args: str, with_socket: bool = True, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["PATH"] = f"{self.mock_bin}:{env['PATH']}"
         env["HOME"] = str(self.tmp / "home")
         env["XDG_CACHE_HOME"] = str(self.tmp / "cache")
         env["XDG_STATE_HOME"] = str(self.tmp / "state")
         env["ANDY_FRAMEWORK_SOCKET"] = str(self.sock_path if with_socket else self.tmp / "missing.sock")
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run([str(BIN_DIR / tool), *args], env=env, capture_output=True, text=True)
 
     def test_all_bin_scripts_executable_and_valid_syntax(self) -> None:
@@ -609,8 +192,10 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
     def test_zero_python3_in_runtime_ui_helpers(self) -> None:
         for name in (
             "omarchy-audio-output-volume",
+            "omarchy-brightness-display",
+            "omarchy-shell",
+            "omarchy-theme-set-browser",
             "omamobile-gnss",
-            "omamobile-fp-enroll",
             "powerprofilesctl",
             "omamobile-mobile-network",
             "rfkill",
@@ -618,49 +203,77 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
             txt = (BIN_DIR / name).read_text(encoding="utf-8")
             self.assertNotIn("python3", txt, f"{name} must not spawn python3")
 
-    def test_audio_output_volume_commands(self) -> None:
-        r = self._run("omarchy-audio-output-volume", "state")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        data = json.loads(r.stdout)
-        self.assertEqual(
-            data,
-            {
-                "mediaPercent": 40,
-                "ringPercent": 70,
-                "callPercent": 60,
-                "ringerMode": "vibrate",
-                "vibrateOnRing": False,
-                "haptics": True,
-                "inCall": True,
-                "ringing": False,
-                "muted": False,
-            },
-        )
-
-        r_set = self._run("omarchy-audio-output-volume", "set", "125.9", "ring")
-        self.assertEqual(r_set.returncode, 0, r_set.stderr)
-        self.assertEqual(json.loads(r_set.stdout), {"percent": 55, "muted": False})
-        self.assertIn('org.andy.Audio.SetVolume {"percent":100,"stream":"ring"}', self.log_file.read_text())
-
-        r_rg = self._run("omarchy-audio-output-volume", "ringer", "normal")
-        self.assertEqual(r_rg.returncode, 0, r_rg.stderr)
-        self.assertEqual(json.loads(r_rg.stdout)["ringerMode"], "vibrate")
-        self.assertIn('org.andy.Audio.SetRinger {"mode":"normal"}', self.log_file.read_text())
-
-        r_vib = self._run("omarchy-audio-output-volume", "vibrate", "off")
-        self.assertEqual(r_vib.returncode, 0, r_vib.stderr)
-        self.assertIn('org.andy.Audio.SetRinger {"vibrateOnRing":false,"haptics":false}', self.log_file.read_text())
-
-        r_dnd_on = self._run("omarchy-audio-output-volume", "dnd", "on")
-        self.assertEqual(r_dnd_on.returncode, 0, r_dnd_on.stderr)
-        self.assertEqual((self.tmp / "cache/andy-pre-dnd-ringer").read_text().strip(), "vibrate")
-        r_dnd_off = self._run("omarchy-audio-output-volume", "dnd", "off")
-        self.assertEqual(r_dnd_off.returncode, 0, r_dnd_off.stderr)
-        self.assertIn('org.andy.Audio.SetRinger {"mode":"vibrate","doNotDisturb":false}', self.log_file.read_text())
-
+    def test_audio_output_volume_hardware_keys(self) -> None:
         r_raise = self._run("omarchy-audio-output-volume", "raise")
         self.assertEqual(r_raise.returncode, 0, r_raise.stderr)
         self.assertEqual(r_raise.stdout.strip(), "OSD:-i volume-high -p 55")
+        self.assertIn('org.andy.Audio.SetVolume {"step":"raise"}', self.log_file.read_text())
+
+        r_mute = self._run("omarchy-audio-output-volume", "mute-toggle")
+        self.assertEqual(r_mute.returncode, 0, r_mute.stderr)
+        self.assertIn('org.andy.Audio.SetVolume {"step":"toggle_mute"}', self.log_file.read_text())
+
+        r_delta = self._run("omarchy-audio-output-volume", "+10", "media")
+        self.assertEqual(r_delta.returncode, 0, r_delta.stderr)
+        self.assertIn('org.andy.Audio.SetVolume {"stream":"music","percent":50}', self.log_file.read_text())
+
+    def test_brightness_display_wrapper_guards_off_under_andy(self) -> None:
+        r = self._run("omarchy-brightness-display", "off", extra_env={"ANDY_RUNTIME_DIR": "/run/andy"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_theme_set_browser_wrapper_noops_without_chromium(self) -> None:
+        env = {"PATH": str(self.mock_bin)}
+        r = subprocess.run(
+            ["/usr/bin/bash", str(BIN_DIR / "omarchy-theme-set-browser")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_omarchy_shell_wrapper_discovers_wayland_and_hyprland(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="os-") as short_tmp:
+            rt = pathlib.Path(short_tmp)
+            omarchy_path = "/usr/share/omarchy"
+            sock_id = hashlib.md5(f"{omarchy_path}/shell\nwayland-1".encode()).hexdigest()[:16]
+            hypr_dir = rt / "hypr/s1"
+            hypr_dir.mkdir(parents=True)
+            sockets: list[socket.socket] = []
+            try:
+                for sp in (
+                    rt / "wayland-1",
+                    rt / f"omarchy-shell-{sock_id}.sock",
+                    hypr_dir / ".socket.sock",
+                ):
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.bind(str(sp))
+                    s.listen(1)
+                    sockets.append(s)
+
+                wrapper_txt = (BIN_DIR / "omarchy-shell").read_text(encoding="utf-8")
+                fake_upstream = _write(
+                    self.tmp,
+                    "fake-omarchy-shell",
+                    '#!/usr/bin/env bash\nprintf "%s|%s|%s" "$WAYLAND_DISPLAY" "$HYPRLAND_INSTANCE_SIGNATURE" "$*"\n',
+                    0o755,
+                )
+                test_wrapper = _write(
+                    self.tmp,
+                    "test-omarchy-shell",
+                    wrapper_txt.replace("/usr/share/omarchy/bin/omarchy-shell", str(fake_upstream)),
+                    0o755,
+                )
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "XDG_RUNTIME_DIR": str(rt),
+                    "OMARCHY_PATH": omarchy_path,
+                }
+                r = subprocess.run([str(test_wrapper), "lock", "status"], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(r.stdout, "wayland-1|s1|lock status")
+            finally:
+                for s in sockets:
+                    s.close()
 
     def test_gnss_status_and_toggles(self) -> None:
         r = self._run("omamobile-gnss", "status")
@@ -678,15 +291,6 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         r_fb = self._run("omamobile-gnss", "status", with_socket=False)
         self.assertEqual(r_fb.returncode, 0)
         self.assertEqual(json.loads(r_fb.stdout), {"installed": False, "location": "off", "running": "no"})
-
-    def test_fp_enroll(self) -> None:
-        r = self._run("omamobile-fp-enroll", "list")
-        self.assertEqual(r.returncode, 0)
-        self.assertEqual(json.loads(r.stdout), {"event": "fingers", "fingers": ["finger-1", "finger-2"]})
-
-        self._set_mock_state({"org.andy.Auth.GetBiometrics": {"biometrics": {"available": False, "enrolled": 0}}})
-        self.assertEqual(self._run("omamobile-fp-enroll", "list").returncode, 1)
-        self.assertEqual(self._run("omamobile-fp-enroll", "list", with_socket=False).returncode, 1)
 
     def test_powerprofilesctl(self) -> None:
         r = self._run("powerprofilesctl", "get")
@@ -707,7 +311,7 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         r = self._run("omamobile-mobile-network", "status")
         self.assertEqual(r.returncode, 0, r.stderr)
         data = json.loads(r.stdout)
-        self.assertEqual(data["carrier"], "Orange")
+        self.assertEqual(data["carrier"], "ExampleNet")
         self.assertEqual(data["tech"], "5G")
         self.assertEqual(data["registration"], "home")
         self.assertEqual(data["signal"], 76)
@@ -743,127 +347,7 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         self.assertEqual(r_nfc.returncode, 0)
         self.assertIn('org.andy.Nfc.SetEnabled {"enabled":true}', self.log_file.read_text())
 
-    def test_quicksettings_repairs_corrupted_v1_bound_tile(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            qs = root / "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml"
-            _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
-                """import QtQuick
-Item {
-  PanelWindow {
-    id: win
-    Item { id: shade }
-  }
-  component BoundTile: Item {
-    id: tile
-    // andy-bottom-edge-dismiss-v1: always-reachable bottom swipe-up dismiss strip
-    Item {
-      id: bottomDismissStrip
-      Rectangle {
-        width: 96
-      }
-      MouseArea {
-        anchors.fill: parent
-        property real startY: 0
-        onPressed: function(mouse) { startY = mouse.y; drag.offset = 0 }
-        onReleased: {
-          if (drag.offset < -Style.space(28)) root.dismiss()
-          drag.offset = 0
-        }
-        onCanceled: drag.offset = 0
-      }
-    }
-  }
-}
-""",
-            )
-            self.assertTrue(MOD.patch_quicksettings_qml(root))
-            out = qs.read_text(encoding="utf-8")
-            bound_idx = out.index("component BoundTile:")
-            self.assertIn("andy-bottom-edge-dismiss-v3", out[:bound_idx])
-            self.assertNotIn("bottomDismissStrip", out[bound_idx:])
-            self.assertNotIn("drag.offset", out[bound_idx:])
-            self.assertNotIn("MouseArea", out[bound_idx:])
-            # Idempotent on second run
-            self.assertFalse(MOD.patch_quicksettings_qml(root))
-
-    def test_menu_scroll_and_quicksettings_scroll_timer_guards(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            menu = _write(
-                root,
-                "usr/share/omarchy/shell/plugins/menu/Menu.qml",
-                """import QtQuick
-Item {
-  function selectFromPointer(index, item, mouse) {
-    if (!pointerGate.moved(item, mouse)) return
-    if (!root.rowSelectable(index)) return
-    root.cursorActive = true
-    root.selectedIndex = index
-  }
-  Item {
-          ListView {
-            id: resultList
-            anchors.fill: parent
-            model: displayModel
-            clip: true
-            spacing: 4
-          }
-  }
-}
-""",
-            )
-            qs = _write(
-                root,
-                "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
-                """import QtQuick
-Item {
-  Timer {
-    interval: 3000
-    repeat: true
-    running: root.opened
-    onTriggered: root.refreshNotifications()
-  }
-  PanelWindow {
-    id: win
-    Item { id: shade }
-  }
-  component BoundTile: Item {
-    id: tile
-  }
-}
-""",
-            )
-            self.assertTrue(MOD.patch_menu_scroll_qml(root))
-            menu_out = menu.read_text(encoding="utf-8")
-            self.assertIn("cacheBuffer: 2400", menu_out)
-            self.assertIn("if (resultList.moving || resultList.dragging) return", menu_out)
-            self.assertFalse(MOD.patch_menu_scroll_qml(root))
-
-            self.assertTrue(MOD.patch_quicksettings_qml(root))
-            qs_out = qs.read_text(encoding="utf-8")
-            self.assertIn("andy-notif-event-driven", qs_out)
-            self.assertIn("watchChanges: root.opened", qs_out)
-            self.assertNotIn("interval: 3000", qs_out)
-            self.assertFalse(MOD.patch_quicksettings_qml(root))
-
-    def test_lock_battery_idle_timer_adds_quickshell_import(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            lb = _write(
-                root,
-                "usr/share/omarchy/shell/plugins/lock/LockBattery.qml",
-                "import QtQuick\nimport Quickshell.Io\nItem {\n  Timer {\n    interval: 15000\n    repeat: true\n    running: battery.lit\n  }\n}\n",
-            )
-            self.assertTrue(MOD.patch_idle_timers(root))
-            lb_out = lb.read_text(encoding="utf-8")
-            self.assertIn("import Quickshell\n", lb_out)
-            self.assertIn('Quickshell.env("ANDY_RUNTIME_DIR") === ""', lb_out)
-            self.assertFalse(MOD.patch_idle_timers(root))
-
-    def test_omarchy_launch_app_zero_systemd_shim(self):
+    def test_omarchy_launch_app_zero_systemd_shim(self) -> None:
         shim = BIN_DIR / "omarchy-launch-app"
         self.assertTrue(shim.is_file())
         env = dict(os.environ)
@@ -877,52 +361,6 @@ Item {
             check=True,
         )
         self.assertEqual(res.stdout, "unset|wayland|hello")
-
-    def test_firefox_v5_terminal_desktop_and_launch_shell_hygiene(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            (root / "usr/share/applications").mkdir(parents=True)
-            (root / "usr/lib/firefox/defaults/pref").mkdir(parents=True)
-            _write(
-                root,
-                "usr/bin/omarchy-launch-shell",
-                (
-                    "#!/bin/bash\n"
-                    "run_shell() {\n"
-                    "  local startup_background\n"
-                    "  local -a device_env=()\n"
-                    '  startup_background=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null)\n'
-                    '  env "${device_env[@]}" \\\n'
-                    '    systemd-cat -t omarchy-shell -- quickshell -n -p "$OMARCHY_PATH/shell" &\n'
-                    "}\n\n"
-                    "compositor_alive() {\n"
-                    "  return 0\n"
-                    "}\n"
-                ),
-            )
-
-            self.assertTrue(MOD.patch_firefox_and_launchers(root))
-            self.assertTrue(MOD.patch_launch_shell_hygiene(root))
-
-            ff_cfg = (root / "usr/lib/firefox/andy.cfg").read_text()
-            self.assertIn("andy-ff-v5", ff_cfg)
-            self.assertIn("browser.tabs.unloadOnLowMemory", ff_cfg)
-            self.assertIn("apz.gtk.kinetic_scroll.enabled", ff_cfg)
-            self.assertIn("min-width: 0 !important", ff_cfg)
-            self.assertNotIn("dom.ipc.processPrelaunch.enabled", ff_cfg)
-            self.assertNotIn("network.dns.disablePrefetch", ff_cfg)
-
-            term = (root / "usr/share/applications/org.omarchy.terminal.desktop").read_text()
-            self.assertIn("StartupWMClass=org.omarchy.terminal", term)
-
-            ls_txt = (root / "usr/bin/omarchy-launch-shell").read_text()
-            self.assertIn("prune_quickshell_runtime", ls_txt)
-            self.assertIn("--no-detailed-logs", ls_txt)
-            self.assertNotIn("MALLOC_CONF=", ls_txt)
-
-            # Strict idempotence on second pass
-            self.assertFalse(MOD.patch_firefox_and_launchers(root))
-            self.assertFalse(MOD.patch_launch_shell_hygiene(root))
 
 
 if __name__ == "__main__":

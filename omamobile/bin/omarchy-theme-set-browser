@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# No-op cleanly when no Chromium-based browser is installed; otherwise delegate upstream.
+if ! command -v chromium >/dev/null 2>&1 \
+   && ! command -v google-chrome-stable >/dev/null 2>&1 \
+   && ! command -v brave >/dev/null 2>&1; then
+    exit 0
+fi
+exec /usr/share/omarchy/bin/omarchy-theme-set-browser "$@"

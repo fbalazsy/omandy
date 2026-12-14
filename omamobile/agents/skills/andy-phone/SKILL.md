@@ -51,4 +51,4 @@ Inspect live schemas anytime with `andy interfaces` or `varlinkctl introspect un
 ## 4. Guardrails
 
 - Always confirm with the user before `SendSms`, `Dial`, `Settings.Set`, sending messages/payments inside Android apps, or stopping/deleting user data.
-- Never wipe `userdata`, clear protected authenticators (e.g. `prod.com.pingidentity.pingid`), or disable the device lock PIN.
+- Never wipe `userdata`, clear protected authenticators (e.g. `com.example.authenticator`), or disable the device lock PIN.

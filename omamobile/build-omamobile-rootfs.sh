@@ -164,6 +164,7 @@ PKGS=(
     ttf-jetbrains-mono-nerd-basic
     ttf-ia-writer
     woff2-font-awesome
+    adwaita-icon-theme
     yaru-icon-theme
     gnome-themes-extra
     wl-clipboard
@@ -301,12 +302,10 @@ OMARCHY_THEME_HEADLESS=1 omarchy-theme-set "Kanagawa" || true
 if command -v omamobile-keyboard-theme >/dev/null 2>&1; then
     omamobile-keyboard-theme --import || true
 fi
-if [[ -f /home/andy/.config/hypr/monitors.lua ]]; then
-    sed -i 's/^local omarchy_monitor_scale = .*/local omarchy_monitor_scale = 2.25/' /home/andy/.config/hypr/monitors.lua
-    sed -i 's/^local omarchy_gdk_scale = .*/local omarchy_gdk_scale = 2/' /home/andy/.config/hypr/monitors.lua
-fi
 
-# Enable vanilla omamobile lockscreen (Glance + PIN pad, MS_NOSUID PAM via andy-pam-auth)
+# Mark desktop systemd/nm-online first-run complete and enable vanilla omamobile lockscreen
+mkdir -p /home/andy/.local/state/omarchy/done
+touch /home/andy/.local/state/omarchy/done/first-run-user
 touch /home/andy/.local/state/omarchy/toggles/lock-keypad
 touch /home/andy/.local/state/omarchy/toggles/lock-on-start
 if [[ -f /home/andy/.config/omarchy/shell.json ]]; then
@@ -332,82 +331,15 @@ gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
     -lEGL -ldl
 sudo install -m 0755 "$WORK_DIR/libandy_kgsl_egl.so" "$ROOTFS/usr/local/lib/libandy_kgsl_egl.so"
 
-# Systemd-less container shims for `systemd-cat` (used by `omarchy-launch-shell`)
-# and `uwsm-app` (used by `o.launch` / `omamobile-launch` / `AppLibrary.qml`).
-# Both defer to /usr/bin/* automatically if systemd/uwsm ever runs in the namespace.
-sudo tee "$ROOTFS/usr/local/bin/systemd-cat" >/dev/null <<'EOF'
-#!/usr/bin/env bash
-if [[ -S /run/systemd/journal/stdout && -x /usr/bin/systemd-cat ]]; then
-    exec /usr/bin/systemd-cat "$@"
-fi
-tag="systemd-cat"
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        -t) tag="${2:-systemd-cat}"; shift 2 ;;
-        -t*) tag="${1#-t}"; shift ;;
-        --identifier=*) tag="${1#*=}"; shift ;;
-        --identifier) tag="${2:-systemd-cat}"; shift 2 ;;
-        -p|--priority|--stderr-priority) shift 2 ;;
-        -p*|--priority=*|--stderr-priority=*|--level-prefix=*) shift ;;
-        --) shift; break ;;
-        -*) shift ;;
-        *) break ;;
-    esac
-done
-log_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/andy"
-mkdir -p "$log_dir" 2>/dev/null || log_dir="/tmp"
-if [[ $# -eq 0 ]]; then
-    cat >>"$log_dir/${tag}.log"
-    exit 0
-fi
-exec "$@" >>"$log_dir/${tag}.log" 2>&1
+# Hide desktop systemd unit helper from the phone app drawer without mutating /usr/share/applications/
+sudo mkdir -p "$ROOTFS/usr/local/share/applications"
+sudo tee "$ROOTFS/usr/local/share/applications/uuctl.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=uuctl
+NoDisplay=true
 EOF
-sudo chmod 0755 "$ROOTFS/usr/local/bin/systemd-cat"
-
-sudo tee "$ROOTFS/usr/local/bin/uwsm-app" >/dev/null <<'EOF'
-#!/usr/bin/env bash
-if [[ -d /run/systemd/system && -p "${XDG_RUNTIME_DIR:-}/uwsm-app-daemon-in" && -x /usr/bin/uwsm-app ]]; then
-    exec /usr/bin/uwsm-app "$@"
-fi
-if [[ $# -eq 0 ]]; then
-    exit 1
-fi
-if [[ $# -eq 1 ]]; then
-    case "$1" in
-        ping) echo "pong"; exit 0 ;;
-        stop) exit 0 ;;
-    esac
-fi
-is_term=0
-case "${0##*/}" in
-    uwsm-terminal*) is_term=1 ;;
-esac
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        -s|-t|-a|-d|-u) shift 2 ;;
-        -s*|-t*|-a*|-d*|-u*|--*=*) shift ;;
-        -T) is_term=1; shift ;;
-        -S|-E) shift ;;
-        --) shift; break ;;
-        -*) shift ;;
-        *) break ;;
-    esac
-done
-if [[ "$is_term" -eq 1 ]]; then
-    exec xdg-terminal-exec "$@"
-fi
-if [[ $# -eq 0 ]]; then
-    exit 0
-fi
-if [[ $# -eq 1 && "$1" == *.desktop ]]; then
-    exec gtk-launch "${1%.desktop}"
-fi
-exec "$@"
-EOF
-sudo chmod 0755 "$ROOTFS/usr/local/bin/uwsm-app"
-sudo ln -sfn uwsm-app "$ROOTFS/usr/local/bin/uwsm-terminal"
-sudo ln -sfn uwsm-app "$ROOTFS/usr/local/bin/uwsm-terminal-service"
-sudo ln -sfn uwsm-app "$ROOTFS/usr/local/bin/uwsm-terminal-scope"
+sudo chmod 0644 "$ROOTFS/usr/local/share/applications/uuctl.desktop"
 
 if [[ -f "$ANDY_STATIC_BIN" ]]; then
     sudo install -m 0755 "$ANDY_STATIC_BIN" "$ROOTFS/usr/local/bin/andy"
@@ -417,7 +349,8 @@ if [[ -f "$ANDY_STATIC_BIN" ]]; then
     sudo ln -sfn andy "$ROOTFS/usr/local/bin/andy-pam-auth"
 fi
 BREEZEWAY_BIN="${BREEZEWAY_BIN:-/usr/local/bin/breezeway}"
-if [[ "${ANDY_INSTALL_BREEZEWAY:-1}" == "1" && -f "$BREEZEWAY_BIN" ]]; then
+ANDY_INSTALL_BREEZEWAY="${ANDY_INSTALL_BREEZEWAY:-0}"
+if [[ "$ANDY_INSTALL_BREEZEWAY" == "1" && -f "$BREEZEWAY_BIN" ]]; then
     sudo install -m 0755 "$BREEZEWAY_BIN" "$ROOTFS/usr/local/bin/breezeway"
     sudo mkdir -p "$ROOTFS/home/andy/.config/breezeway"
     sudo touch "$ROOTFS/home/andy/.config/breezeway/enabled"
@@ -439,7 +372,7 @@ sudo install -m 0755 "$ANDY_REPO_DIR/session/andy-session.sh" "$ROOTFS/usr/local
 sudo install -m 0755 "$SCRIPT_DIR/omamobile-session.sh" "$ROOTFS/usr/local/bin/omamobile-session"
 sudo install -m 0644 "$SCRIPT_DIR/device.lua" "$ROOTFS/etc/andy/profiles/omamobile/device.lua"
 sudo install -m 0644 "$SCRIPT_DIR/lenses.example.toml" "$ROOTFS/etc/andy/profiles/omamobile/lenses.example.toml"
-for opt_cfg in display.conf display.lua bar-cutout.json shell.toml lenses.toml; do
+for opt_cfg in display.conf display.lua bar-cutout.json screen-corners.json shell.toml lenses.toml; do
     if [[ -n "${ANDY_DEVICE:-}" && -f "$REPO_ROOT/devices/${ANDY_DEVICE}/$opt_cfg" ]]; then
         sudo install -m 0644 "$REPO_ROOT/devices/${ANDY_DEVICE}/$opt_cfg" "$ROOTFS/etc/andy/profiles/omamobile/$opt_cfg"
     elif [[ -f "$SCRIPT_DIR/$opt_cfg" ]]; then

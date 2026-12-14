@@ -60,31 +60,12 @@ if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
         [[ -d "$HOME/.local/state/omarchy/toggles" ]] || mkdir -p "$HOME/.local/state/omarchy/toggles" 2>/dev/null || true
         [[ -f "$HOME/.local/state/omarchy/toggles/lock-keypad" ]] || touch "$HOME/.local/state/omarchy/toggles/lock-keypad" 2>/dev/null || true
         [[ -f "$HOME/.local/state/omarchy/toggles/lock-on-start" ]] || touch "$HOME/.local/state/omarchy/toggles/lock-on-start" 2>/dev/null || true
-        if [[ -f "$HOME/.config/omarchy/shell.json" ]] && grep -q '"lock":[[:space:]]*0\b' "$HOME/.config/omarchy/shell.json" 2>/dev/null; then
+        if [[ -f "$HOME/.config/omarchy/shell.json" ]] && ! grep -q '"idle"[[:space:]]*:' "$HOME/.config/omarchy/shell.json" 2>/dev/null; then
             if command -v jq >/dev/null 2>&1; then
-                jq '.idle.lock = 60' "$HOME/.config/omarchy/shell.json" > "$HOME/.config/omarchy/shell.json.tmp" 2>/dev/null \
+                jq '. + {idle: {lock: 60, screensaver: 0}}' "$HOME/.config/omarchy/shell.json" > "$HOME/.config/omarchy/shell.json.tmp" 2>/dev/null \
                     && mv -f "$HOME/.config/omarchy/shell.json.tmp" "$HOME/.config/omarchy/shell.json" 2>/dev/null || true
             fi
         fi
-    fi
-
-    # Android PowerManager + andy-supervisor cgroup.freeze own physical OLED power. Prevent
-    # omarchy-shell's 5s desktop blank helper from issuing `hyprctl dispatch dpms disable`
-    # while the physical OLED is awake.
-    if [[ ! -x "$HOME/.local/bin/omarchy-brightness-display" && -x /usr/share/omarchy/bin/omarchy-brightness-display ]]; then
-        mkdir -p "$HOME/.local/bin" 2>/dev/null || true
-        cat > "$HOME/.local/bin/omarchy-brightness-display" <<'BRIGHT_EOF'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "off" ]]; then
-    exit 0
-fi
-if [[ "${1:-}" == "on" ]]; then
-    hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1 || true
-    exit 0
-fi
-exec /usr/share/omarchy/bin/omarchy-brightness-display "$@"
-BRIGHT_EOF
-        chmod 0755 "$HOME/.local/bin/omarchy-brightness-display"
     fi
 
     # Opt-in userspace Tailscale daemon (zero root/VPN-app prompt; runs on boot only after

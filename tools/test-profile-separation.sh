@@ -23,8 +23,10 @@ done
 # 1b. Zero Python startup in UI/QuickSettings runtime helpers
 for helper in \
     omarchy-audio-output-volume \
+    omarchy-brightness-display \
+    omarchy-shell \
+    omarchy-theme-set-browser \
     omamobile-gnss \
-    omamobile-fp-enroll \
     powerprofilesctl \
     omamobile-mobile-network \
     rfkill; do
@@ -92,43 +94,51 @@ if bad:
 PY
 fi
 
-# 3. Verify idempotent `rootfs-sync.sh` twice against a synthetic rootfs
+# 3. Verify idempotent `rootfs-sync.sh` twice against a synthetic rootfs without mutating packaged files
 SYN_ROOT="$TMP_HOME/rootfs"
 mkdir -p \
-    "$SYN_ROOT/usr/bin" \
+    "$SYN_ROOT/etc/xdg/autostart" \
     "$SYN_ROOT/usr/share/applications" \
     "$SYN_ROOT/usr/share/omarchy/bin" \
-    "$SYN_ROOT/usr/share/omarchy/shell/plugins/lock" \
-    "$SYN_ROOT/usr/share/omamobile/shell/plugins/omamobile.launcher" \
-    "$SYN_ROOT/usr/share/omamobile/squeekboard/keyboards" \
-    "$SYN_ROOT/usr/lib/firefox" \
-    "$SYN_ROOT/home/andy"
-
-cat > "$SYN_ROOT/usr/bin/omarchy-launch-webapp" <<'EOF'
-#!/bin/bash
-exec chromium --app="$1"
-EOF
-ln -sf /usr/bin/omarchy-launch-webapp "$SYN_ROOT/usr/share/omarchy/bin/omarchy-launch-webapp"
+    "$SYN_ROOT/home/andy/.config/hypr" \
+    "$SYN_ROOT/home/andy/.config/omarchy"
 
 cat > "$SYN_ROOT/usr/share/omarchy/bin/omarchy-brightness-display" <<'EOF'
 #!/usr/bin/env bash
-if [[ $step == "off" ]]; then
-  hyprctl dispatch dpms disable
-fi
+echo "upstream:$*"
+EOF
+chmod 0755 "$SYN_ROOT/usr/share/omarchy/bin/omarchy-brightness-display"
+
+cat > "$SYN_ROOT/usr/share/applications/uuctl.desktop" <<'EOF'
+[Desktop Entry]
+Name=uuctl
 EOF
 
-cat > "$SYN_ROOT/usr/share/omarchy/shell/plugins/lock/Service.qml" <<'EOF'
-QtObject {
-  function runBlank() {
-    markDark()
-  }
-}
+cat > "$SYN_ROOT/etc/xdg/autostart/localsearch-3.desktop" <<'EOF'
+[Desktop Entry]
+Name=LocalSearch
 EOF
+
+cat > "$SYN_ROOT/home/andy/.config/hypr/monitors.lua" <<'EOF'
+output = ""
+mode = "preferred"
+EOF
+
+echo '{"disabledPlugins":[]}' > "$SYN_ROOT/home/andy/.config/omarchy/shell.json"
 
 bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
 bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
 
-grep -q "firefox" "$SYN_ROOT/usr/bin/omarchy-launch-webapp"
+# Packaged system files remain untouched
+grep -qFx 'echo "upstream:$*"' "$SYN_ROOT/usr/share/omarchy/bin/omarchy-brightness-display"
+! grep -q "NoDisplay=" "$SYN_ROOT/usr/share/applications/uuctl.desktop"
+! grep -q "Hidden=true" "$SYN_ROOT/etc/xdg/autostart/localsearch-3.desktop"
+
+# Clean overrides & adapters are installed
+grep -q "NoDisplay=true" "$SYN_ROOT/usr/local/share/applications/uuctl.desktop"
+grep -q "Hidden=true" "$SYN_ROOT/home/andy/.config/autostart/localsearch-3.desktop"
+grep -q 'output = "WAYLAND-1"' "$SYN_ROOT/home/andy/.config/hypr/monitors.lua"
+grep -q "omamobile.fingerprint" "$SYN_ROOT/home/andy/.config/omarchy/shell.json"
 [[ -f "$SYN_ROOT/usr/share/omamobile/hypr/device.lua" ]]
 [[ ! -f "$SYN_ROOT/usr/share/omamobile/shell/bar-cutout.json" ]]
 for bin_script in "$REPO_ROOT"/omamobile/bin/*; do
@@ -140,6 +150,7 @@ done
 ANDY_DEVICE=pong bash "$REPO_ROOT/omamobile/rootfs-sync.sh" "$SYN_ROOT"
 [[ -f "$SYN_ROOT/etc/andy/display.lua" ]]
 [[ -f "$SYN_ROOT/usr/share/omamobile/shell/bar-cutout.json" ]]
+[[ -f "$SYN_ROOT/usr/share/omamobile/shell/screen-corners.json" ]]
 [[ -f "$SYN_ROOT/home/andy/.config/omarchy/shell.toml" ]]
 [[ -f "$SYN_ROOT/home/andy/.config/omacam/lenses.toml" ]]
 
