@@ -20,14 +20,16 @@ SPEC.loader.exec_module(MOD)
 class ApplyUpstreamPrsTest(unittest.TestCase):
     def test_real_manifest_is_valid_and_disjoint(self) -> None:
         prs = MOD.load_manifest(MANIFEST_PATH)
-        self.assertEqual(len(prs), 10)
+        self.assertEqual(len(prs), 12)
         ids = {e["id"] for e in prs}
         for required in (
+            "omamobile-553",
             "omamobile-1354",
             "omamobile-1384",
             "omamobile-1404",
             "omamobile-1405",
             "omamobile-1435",
+            "omamobile-1448",
             "omatel-6",
             "omaphone-5",
             "omarchy-23045",

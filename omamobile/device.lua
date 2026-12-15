@@ -71,7 +71,6 @@ elseif path_exists("/dev/kgsl-3d0") then
   hl.env("LD_PRELOAD", "/usr/local/lib/libandy_kgsl_egl.so")
   hl.env("QSG_RHI_BACKEND", "vulkan")
   hl.env("QSG_RENDER_LOOP", "threaded")
-  hl.env("QV4_FORCE_INTERPRETER", "1")
   hl.env("QS_DISABLE_DMABUF", "1")
   hl.env("GSK_RENDERER", "vulkan")
 else
@@ -121,6 +120,12 @@ hl.config({
     force_zero_scaling = true,
   },
 })
+
+-- Shell overlays animate their own slide/reveal in QML; disable Hyprland's layer
+-- fade/slide animations on them so the compositor does not double-animate at 120 Hz.
+pcall(hl.layer_rule, { match = { namespace = "^omamobile-launcher$" }, no_anim = true })
+pcall(hl.layer_rule, { match = { namespace = "^omamobile-quicksettings$" }, no_anim = true })
+pcall(hl.layer_rule, { match = { namespace = "^omamobile-switcher$" }, no_anim = true })
 
 -- 4. Start omatel-agent and andy-autorotate directly in zero-systemd containers
 -- (`omarchy-launch-shell` and `omamobile-osk` / `squeekboard` are already started by

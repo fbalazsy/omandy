@@ -23,6 +23,7 @@ import urllib.request
 
 VALID_KINDS = {
     "omamobile-shell-files",
+    "omamobile-shell-patch",
     "omarchy-patch",
     "cargo-bin",
     "hyprland-pkg",
@@ -70,7 +71,7 @@ def validate_manifest(prs: list[dict]) -> None:
                         f"overlapping target path {dst!r} between {seen_targets[dst]} and {eid}"
                     )
                 seen_targets[dst] = eid
-        elif kind == "omarchy-patch":
+        elif kind in ("omarchy-patch", "omamobile-shell-patch"):
             if not entry.get("include_prefixes"):
                 raise ValueError(f"{eid}: include_prefixes required")
         elif kind == "cargo-bin":
@@ -146,6 +147,58 @@ def apply_omamobile_shell_files(entry: dict, rootfs: pathlib.Path, cache_dir: pa
     print(f"  applied {entry['id']} ({len(entry['files'])} files)")
 
 
+def apply_omamobile_shell_patch(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Path) -> None:
+    sha = entry["head_sha"]
+    repo = entry["repo"]
+    pr_num = entry["pr"]
+    pr_cache = cache_dir / f"{entry['id']}-{sha[:12]}"
+    pr_cache.mkdir(parents=True, exist_ok=True)
+    patch_cache = pr_cache / "filtered.patch"
+    if patch_cache.is_file():
+        filtered = patch_cache.read_text(encoding="utf-8")
+    else:
+        raw = fetch_url(f"https://github.com/{repo}/pull/{pr_num}.patch").decode("utf-8", errors="replace")
+        filtered = filter_patch_by_prefixes(raw, entry["include_prefixes"])
+        if not filtered.strip():
+            raise RuntimeError(f"{entry['id']}: filtered patch is empty for {entry['include_prefixes']}")
+        filtered = filtered.replace("a/packages/omamobile-shell/", "a/").replace("b/packages/omamobile-shell/", "b/")
+        patch_cache.write_text(filtered, encoding="utf-8")
+
+    target_dir = rootfs / "usr/share/omamobile/shell"
+    if not target_dir.is_dir():
+        print(f"  skip {entry['id']}: {target_dir} missing")
+        return
+
+    with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False) as tf:
+        tf.write(filtered)
+        pf = tf.name
+    try:
+        rev = subprocess.run(
+            ["git", "apply", "--unsafe-paths", "-R", "--check", pf],
+            cwd=target_dir,
+            capture_output=True,
+            text=True,
+        )
+        if rev.returncode == 0:
+            print(f"  skip {entry['id']}: already applied")
+            return
+        fwd = subprocess.run(
+            ["git", "apply", "--unsafe-paths", "--whitespace=nowarn", pf],
+            cwd=target_dir,
+            capture_output=True,
+            text=True,
+        )
+        if fwd.returncode != 0:
+            print(
+                f"  warn {entry['id']}: patch did not apply cleanly to {target_dir}: {fwd.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return
+        print(f"  applied {entry['id']} (git apply)")
+    finally:
+        os.unlink(pf)
+
+
 def apply_omarchy_patch(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Path) -> None:
     sha = entry["head_sha"]
     repo = entry["repo"]
@@ -180,6 +233,25 @@ def apply_omarchy_patch(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Pa
         if rev.returncode == 0:
             print(f"  skip {entry['id']}: already applied")
             return
+        # Reverse any superseded omamobile-omarchy patch (e.g. horizontal-only Toast swipe
+        # superseded by upstream omarchy PR adding both horizontal and upward touch swipes).
+        for patch_name in entry.get("supersede_omamobile_patches") or []:
+            sup = rootfs / "usr/share/omamobile/omarchy/patches" / patch_name
+            if not sup.is_file():
+                continue
+            rchk = subprocess.run(
+                ["patch", "--batch", "-R", "-p1", "--dry-run", "-i", str(sup)],
+                cwd=target_dir,
+                capture_output=True,
+                text=True,
+            )
+            if rchk.returncode == 0:
+                subprocess.run(
+                    ["patch", "--batch", "-R", "-p1", "-i", str(sup)],
+                    cwd=target_dir,
+                    capture_output=True,
+                    text=True,
+                )
         fwd = subprocess.run(
             ["git", "apply", "--unsafe-paths", "--whitespace=nowarn", pf],
             cwd=target_dir,
@@ -187,11 +259,22 @@ def apply_omarchy_patch(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Pa
             text=True,
         )
         if fwd.returncode != 0:
-            print(
-                f"  warn {entry['id']}: patch did not apply cleanly to {target_dir} "
-                f"(omarchy package version drift?): {fwd.stderr.strip()}",
-                file=sys.stderr,
+            # Fallback to GNU patch with context fuzz when sibling omamobile-omarchy
+            # patches (e.g. inline-reply) shift surrounding lines in the same file.
+            pfwd = subprocess.run(
+                ["patch", "--batch", "-p1", "--fuzz=3", "--no-backup-if-mismatch", "-i", pf],
+                cwd=target_dir,
+                capture_output=True,
+                text=True,
             )
+            if pfwd.returncode != 0:
+                print(
+                    f"  warn {entry['id']}: patch did not apply cleanly to {target_dir} "
+                    f"(omarchy package version drift?): {fwd.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                return
+            print(f"  applied {entry['id']} (patch --fuzz=3)")
             return
         print(f"  applied {entry['id']} (git apply)")
     finally:
@@ -377,6 +460,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if kind == "omamobile-shell-files":
             apply_omamobile_shell_files(entry, args.rootfs, args.cache_dir)
+        elif kind == "omamobile-shell-patch":
+            apply_omamobile_shell_patch(entry, args.rootfs, args.cache_dir)
         elif kind == "omarchy-patch":
             apply_omarchy_patch(entry, args.rootfs, args.cache_dir)
         elif kind == "cargo-bin":

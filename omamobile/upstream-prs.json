@@ -7,13 +7,51 @@
       "repo": "derekross/omamobile",
       "pr": 1354,
       "fork": "fbalazsy/omamobile",
-      "head_sha": "248bee42a1afc821e0663a83a0b5d29695c0f66b",
+      "head_sha": "af1868db87126da4a16f209580ed4a0078d21d91",
       "kind": "omamobile-shell-files",
       "summary": "QuickSettings in-process IPC for DND, theme long-press, and notification calls",
       "files": [
         {
           "src": "packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml",
           "dst": "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml",
+          "mode": "0644"
+        }
+      ]
+    },
+    {
+      "id": "omamobile-553",
+      "repo": "derekross/omamobile",
+      "pr": 553,
+      "fork": "den-kloot/omamobile",
+      "head_sha": "55dea0d17fb634de1334626a35edbade8a6afeeb",
+      "kind": "omamobile-shell-patch",
+      "summary": "QuickSettings notifications shade card swipe-up dismiss and conditional Flickable interactivity",
+      "include_prefixes": [
+        "packages/omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml"
+      ]
+    },
+    {
+      "id": "omamobile-1448",
+      "repo": "derekross/omamobile",
+      "pr": 1448,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "e3f9721495751ee4e761de93717eb4ead77f9cd6",
+      "kind": "omamobile-shell-files",
+      "summary": "Launcher GridView delegate caching, low-latency DrawerSwipe open, and QuickSettings dismiss from home pill",
+      "files": [
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.launcher/Launcher.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.launcher/LauncherModel.js",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.launcher/LauncherModel.js",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.home/DrawerSwipe.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.home/DrawerSwipe.qml",
           "mode": "0644"
         }
       ]
@@ -138,9 +176,12 @@
       "fork": "fbalazsy/omarchy",
       "head_sha": "b55442a3fb08031df5ead6dde6b3311358020e9f",
       "kind": "omarchy-patch",
-      "summary": "Toast.qml touch hold expiry pause and swipe dismissal",
+      "summary": "Toast.qml touch hold expiry pause and sideways/upward swipe dismissal",
       "include_prefixes": [
         "shell/plugins/notifications/Toast.qml"
+      ],
+      "supersede_omamobile_patches": [
+        "0017-notifications-swipe-to-dismiss-and-a-touch-close-button.patch"
       ]
     },
     {
