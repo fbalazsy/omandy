@@ -11,7 +11,7 @@ export USER="${USER:-andy}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
-export PATH="/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin"
 
 for s in "$XDG_RUNTIME_DIR"/wayland-[1-9]* "$XDG_RUNTIME_DIR"/wayland-0; do
     if [[ -S "$s" ]]; then
@@ -19,6 +19,15 @@ for s in "$XDG_RUNTIME_DIR"/wayland-[1-9]* "$XDG_RUNTIME_DIR"/wayland-0; do
         break
     fi
 done
+
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -d "$XDG_RUNTIME_DIR/hypr" ]]; then
+    for d in "$XDG_RUNTIME_DIR"/hypr/*/; do
+        if [[ -S "${d}.socket.sock" ]]; then
+            export HYPRLAND_INSTANCE_SIGNATURE="$(basename "$d")"
+            break
+        fi
+    done
+fi
 
 command -v omarchy-shell >/dev/null 2>&1 || exit 0
 

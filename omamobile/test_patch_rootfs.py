@@ -138,6 +138,7 @@ class TestRuntimeBinHelpers(unittest.TestCase):
                 "org.andy.Location.SetEnabled": {},
                 "org.andy.Power.GetPowerSave": {"enabled": True},
                 "org.andy.Power.SetPowerSave": {},
+                "org.andy.Display.SetPowerState": {},
                 "org.andy.Nfc.GetState": {"available": True, "enabled": False},
                 "org.andy.Nfc.SetEnabled": {},
             }
@@ -218,9 +219,14 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         self.assertIn('org.andy.Audio.SetVolume {"stream":"music","percent":50}', self.log_file.read_text())
 
     def test_brightness_display_wrapper_guards_off_under_andy(self) -> None:
-        r = self._run("omarchy-brightness-display", "off", extra_env={"ANDY_RUNTIME_DIR": "/run/andy"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout, "")
+        r_off = self._run("omarchy-brightness-display", "off", extra_env={"ANDY_RUNTIME_DIR": "/run/andy"})
+        self.assertEqual(r_off.returncode, 0, r_off.stderr)
+        self.assertEqual(r_off.stdout, "")
+        self.assertIn('org.andy.Display.SetPowerState {"state":"off"}', self.log_file.read_text())
+
+        r_on = self._run("omarchy-brightness-display", "on", extra_env={"ANDY_RUNTIME_DIR": "/run/andy"})
+        self.assertEqual(r_on.returncode, 0, r_on.stderr)
+        self.assertIn('org.andy.Display.SetPowerState {"state":"on"}', self.log_file.read_text())
 
     def test_theme_set_browser_wrapper_noops_without_chromium(self) -> None:
         env = {"PATH": str(self.mock_bin)}
