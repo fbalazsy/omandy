@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Container-side `omarchy-hyprland-focus-app` wrapper: delegates to vanilla
+# `/usr/share/omarchy/bin/omarchy-hyprland-focus-app` when a matching window is
+# already open, and falls back to launching the matching Android or Linux `.desktop`
+# app (and activating any pending Android notification) when tapped from the
+# notification shade while the app is closed.
+set -euo pipefail
+
+app="${1:-}"
+[[ -n "$app" ]] || exit 1
+
+if [[ -x /usr/share/omarchy/bin/omarchy-hyprland-focus-app ]] && \
+   /usr/share/omarchy/bin/omarchy-hyprland-focus-app "$app" >/dev/null 2>&1; then
+    exit 0
+fi
+
+# Fallback: find a matching .desktop entry by Name, StartupWMClass, or Android package.
+match_info=$(python3 - "$app" <<'PY' 2>/dev/null || true
+import configparser, os, pathlib, sys
+
+needle = (sys.argv[1] or "").strip().lower()
+if not needle:
+    raise SystemExit(1)
+
+dirs = [
+    pathlib.Path.home() / ".local/share/applications",
+    pathlib.Path("/usr/local/share/applications"),
+    pathlib.Path("/usr/share/applications"),
+]
+
+best = None
+for d in dirs:
+    if not d.is_dir():
+        continue
+    for f in sorted(d.glob("*.desktop")):
+        cp = configparser.RawConfigParser(interpolation=None)
+        try:
+            cp.read(f, encoding="utf-8")
+        except Exception:
+            continue
+        if not cp.has_section("Desktop Entry"):
+            continue
+        sec = cp["Desktop Entry"]
+        if sec.get("NoDisplay", "").lower() == "true" or sec.get("Hidden", "").lower() == "true":
+            continue
+        name = sec.get("Name", "").strip().lower()
+        wm = sec.get("StartupWMClass", "").strip().lower()
+        stem = f.stem.lower()
+        pkg = stem.removeprefix("andy-android-") if stem.startswith("andy-android-") else ""
+        score = 0
+        if needle in (name, wm, pkg, stem):
+            score = 3
+        elif pkg and needle == pkg.rsplit(".", 1)[-1]:
+            score = 2
+        elif name and needle in name:
+            score = 1
+        if score > 0 and (best is None or score > best[0]):
+            best = (score, "android" if pkg else "desktop", pkg if pkg else f.name)
+
+if best:
+    print(f"{best[1]}\t{best[2]}")
+PY
+)
+
+[[ -n "$match_info" ]] || exit 1
+kind="${match_info%%$'\t'*}"
+target="${match_info#*$'\t'}"
+
+if [[ "$kind" == "android" && -n "$target" ]]; then
+    if [[ -x /usr/local/bin/andy-app-window ]]; then
+        nohup /usr/local/bin/andy-app-window "$target" >/dev/null 2>&1 </dev/null &
+    else
+        nohup andy launch "$target" >/dev/null 2>&1 </dev/null &
+    fi
+    # If an active Android notification exists for this package, also fire its contentIntent.
+    notif_key=$(andy call org.andy.Notifications.List '{}' 2>/dev/null | python3 -c '
+import json, sys
+pkg = sys.argv[1]
+try:
+    items = json.load(sys.stdin).get("notifications", [])
+except Exception:
+    items = []
+for n in reversed(items):
+    if n.get("app") == pkg and n.get("key"):
+        print(n["key"])
+        break
+' "$target" 2>/dev/null || true)
+    if [[ -n "$notif_key" ]]; then
+        nohup andy call org.andy.Notifications.Activate "$(python3 -c 'import json,sys; print(json.dumps({"key": sys.argv[1]}))' "$notif_key")" >/dev/null 2>&1 </dev/null &
+    fi
+    exit 0
+fi
+
+if [[ "$kind" == "desktop" && -n "$target" ]]; then
+    if command -v omamobile-launch >/dev/null 2>&1; then
+        nohup omamobile-launch "$target" >/dev/null 2>&1 </dev/null &
+        exit 0
+    elif command -v gtk-launch >/dev/null 2>&1; then
+        nohup gtk-launch "$target" >/dev/null 2>&1 </dev/null &
+        exit 0
+    fi
+fi
+
+exit 1

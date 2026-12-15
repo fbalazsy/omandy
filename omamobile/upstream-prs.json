@@ -99,13 +99,55 @@
       ]
     },
     {
+      "id": "omamobile-1452",
+      "repo": "derekross/omamobile",
+      "pr": 1452,
+      "fork": "fbalazsy/omamobile",
+      "head_sha": "fd105d94de09a31bf903aeb3c1532292f8be4375",
+      "kind": "omamobile-omarchy-patches",
+      "summary": "Keep hidden lock previewWindow dark (displayDark: !root.previewVisible) to stop unlocked 15s LockBattery bash polling",
+      "files": [
+        {
+          "src": "packages/omamobile-omarchy/patches/0023-lock-a-glance-view-for-touch-only-devices.patch",
+          "dst": "usr/share/omamobile/omarchy/patches/0023-lock-a-glance-view-for-touch-only-devices.patch",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-omarchy/patches/0026-lock-battery-status.patch",
+          "dst": "usr/share/omamobile/omarchy/patches/0026-lock-battery-status.patch",
+          "mode": "0644"
+        }
+      ]
+    },
+    {
+      "id": "omamobile-1152",
+      "repo": "derekross/omamobile",
+      "pr": 1152,
+      "fork": "den-kloot/omamobile",
+      "head_sha": "72dcc672f06825c6610a7ab5e742ae3cb3652227",
+      "kind": "omamobile-shell-files",
+      "summary": "Switcher still-picture captures (live: false), pre-populated cacheBuffer, last-used order, and single-move glide",
+      "files": [
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.switcher/Switcher.qml",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.switcher/Switcher.qml",
+          "mode": "0644"
+        },
+        {
+          "src": "packages/omamobile-shell/plugins/omamobile.switcher/SwitcherModel.js",
+          "dst": "usr/share/omamobile/shell/plugins/omamobile.switcher/SwitcherModel.js",
+          "mode": "0644"
+        }
+      ]
+    },
+    {
       "id": "omamobile-1404",
       "repo": "derekross/omamobile",
       "pr": 1404,
       "fork": "fbalazsy/omamobile",
       "head_sha": "31cb27714c5708cb0c7a718508a7b6436af17381",
       "kind": "hyprland-pkg",
-      "summary": "Hyprland 0.57.0 idle cursor-ticker and ANR timer disarm when unused (0004)",
+      "summary": "Hyprland 0.57.0 idle cursor-ticker/ANR timer disarm (#1404) + GL_PACK_ROW_LENGTH strided SHM readback (#1453)",
       "pkgver": "0.57.0",
       "patches": [
         "packages/hyprland/0001-dpms-keep-retrying-a-refused-dpms-commit.patch",
@@ -115,6 +157,16 @@
         "packages/hyprland/monitor-rule-vrr.patch",
         "packages/hyprland/nvidia-egl-teardown.patch",
         "packages/hyprland/wl-output-global-grace.patch"
+      ],
+      "extra_patches": [
+        {
+          "id": "omamobile-1453",
+          "repo": "derekross/omamobile",
+          "pr": 1453,
+          "fork": "fbalazsy/omamobile",
+          "head_sha": "d1803989cd2e1328e4485decef1c4df7c0a7c39b",
+          "path": "packages/hyprland/0004-gl-readpixels-use-pack-row-length-for-strided-shm.patch"
+        }
       ],
       "install_path": "usr/bin/Hyprland"
     },

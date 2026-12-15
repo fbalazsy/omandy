@@ -65,6 +65,11 @@ if [[ "${ANDY_FORCE_SYNC:-0}" != "1" ]]; then
                 stat -c '%n:%s:%Y' "$f" 2>/dev/null || true
             fi
         done
+        if [[ -d "$PROFILE_DIR/upstream-prs-overlay" ]]; then
+            find "$PROFILE_DIR/upstream-prs-overlay" -type f 2>/dev/null | sort | while IFS= read -r _ovf; do
+                stat -c '%n:%s:%Y' "$_ovf" 2>/dev/null || true
+            done
+        fi
     )
     if [[ -n "$SYNC_STAMP_VAL" && -f "$SYNC_STAMP_FILE" ]] && \
        [[ "$(cat "$SYNC_STAMP_FILE" 2>/dev/null || true)" == "$SYNC_STAMP_VAL" ]]; then
@@ -183,7 +188,7 @@ if [[ -c /dev/kgsl-3d0 && -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json"
     # pinning the shared QRhi across WlSessionLockSurface teardown; `QT_QPA_PLATFORMTHEME=`
     # avoids loading GTK3 + xdg-desktop-portal daemons inside QML).
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
-PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:${HOME_DIR}/.local/share/mise/shims:/usr/bin:/bin
 LD_PRELOAD=/usr/local/lib/libandy_kgsl_egl.so
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json
 QSG_RHI_BACKEND=vulkan
@@ -207,7 +212,7 @@ QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 elif [[ ( -c /dev/kgsl-3d0 || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) && ( -f "$ROOTFS/usr/share/vulkan/icd.d/virtio_icd.aarch64.json" || -f /system_ext/etc/andy/virtio_icd.aarch64.json ) ]]; then
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
-PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:${HOME_DIR}/.local/share/mise/shims:/usr/bin:/bin
 LD_PRELOAD=
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.aarch64.json
 NODEVICE_SELECT=1
@@ -233,7 +238,7 @@ QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL=-1
 SHENV_EOF
 else
     cat > "$ROOTFS/usr/lib/omamobile/shell-env.d/10-omamobile.conf" <<SHENV_EOF
-PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:/usr/bin:/bin
+PATH=${HOME_DIR}/.local/bin:/usr/local/bin:/usr/share/omarchy/bin:${HOME_DIR}/.local/share/mise/shims:/usr/bin:/bin
 QSG_RHI_BACKEND=vulkan
 QSG_RENDER_LOOP=threaded
 QT_QPA_PLATFORMTHEME=
@@ -304,6 +309,36 @@ if [[ -f "$PROFILE_DIR/andy-omamobile-autoconfig.py" ]]; then
     chmod 0755 "$ROOTFS/usr/local/bin/andy-omamobile-autoconfig"
 fi
 rm -f "$ROOTFS/usr/local/bin/andy-camera" "$ROOTFS/usr/local/bin/omacam"
+
+# 1b. Android owns the panel backlight via DisplayManager / `org.andy.Display` rather than
+#     Linux sysfs `/sys/class/backlight/*`. Tell vanilla `omarchy-hw-display` to skip all
+#     sysfs backlight nodes so `omamobile.home`'s 2 s `bl_power` watcher never runs failed polls.
+if [[ -n "$ROOTFS" || -d /run/andy || -f /etc/andy/session.conf ]]; then
+    mkdir -p "$ROOTFS/usr/share/omarchy-platform"
+    printf 'backlight-skip *\n' > "$ROOTFS/usr/share/omarchy-platform/displays.conf"
+    chmod 0644 "$ROOTFS/usr/share/omarchy-platform/displays.conf"
+fi
+
+# 1c. Remove stale Omarchy Chromium-only web app launchers (`omarchy-launch-webapp` /
+#     `omarchy-webapp-handler-*`) when no Chromium-based browser is installed in the rootfs,
+#     preventing broken duplicate entries (e.g. WhatsApp / YouTube web apps alongside Android apps).
+if [[ -d "$ROOTFS/home/andy/.local/share/applications" ]] \
+   && [[ ! -x "$ROOTFS/usr/bin/chromium" ]] \
+   && [[ ! -x "$ROOTFS/usr/bin/google-chrome-stable" ]] \
+   && [[ ! -x "$ROOTFS/usr/bin/brave" ]]; then
+    for _webapp_f in "$ROOTFS/home/andy/.local/share/applications"/*.desktop; do
+        [[ -f "$_webapp_f" ]] || continue
+        if grep -qE '^Exec=(omarchy-launch-webapp|omarchy-webapp-handler-)' "$_webapp_f" 2>/dev/null; then
+            rm -f "$_webapp_f"
+        fi
+    done
+fi
+
+# Optional offline overlay of active upstream PRs staged by the image assembler
+# (`apply-upstream-prs.py --rootfs <stage>`) for in-place updates on existing user-build rootfs trees.
+if [[ -d "$PROFILE_DIR/upstream-prs-overlay" ]]; then
+    cp -af "$PROFILE_DIR/upstream-prs-overlay/." "$ROOTFS/"
+fi
 
 # 2. Wire vanilla `omamobile-shell` PAM service (`omarchy-lock-password`) to generic `pam_andy.so`.
 if ! grep -q "pam_andy.so" "$ROOTFS/etc/pam.d/omarchy-lock-password" 2>/dev/null; then

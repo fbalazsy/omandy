@@ -24,6 +24,7 @@ import urllib.request
 VALID_KINDS = {
     "omamobile-shell-files",
     "omamobile-shell-patch",
+    "omamobile-omarchy-patches",
     "omarchy-patch",
     "cargo-bin",
     "hyprland-pkg",
@@ -60,7 +61,7 @@ def validate_manifest(prs: list[dict]) -> None:
         if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha.lower()):
             raise ValueError(f"{eid}: head_sha must be a 40-char hex SHA, got {sha!r}")
 
-        if kind == "omamobile-shell-files":
+        if kind in ("omamobile-shell-files", "omamobile-omarchy-patches"):
             files = entry.get("files") or []
             if not files:
                 raise ValueError(f"{eid}: files list cannot be empty")
@@ -82,6 +83,13 @@ def validate_manifest(prs: list[dict]) -> None:
             for k in ("pkgver", "patches", "install_path"):
                 if not entry.get(k):
                     raise ValueError(f"{eid}: missing {k}")
+            for ex in entry.get("extra_patches") or []:
+                for k in ("id", "repo", "pr", "fork", "head_sha", "path"):
+                    if not ex.get(k):
+                        raise ValueError(f"{eid}: extra_patches item missing {k}")
+                ex_sha = ex["head_sha"]
+                if len(ex_sha) != 40 or any(c not in "0123456789abcdef" for c in ex_sha.lower()):
+                    raise ValueError(f"{eid}: extra_patches head_sha must be 40-char hex, got {ex_sha!r}")
 
 
 def fetch_url(url: str) -> bytes:
@@ -145,6 +153,27 @@ def apply_omamobile_shell_files(entry: dict, rootfs: pathlib.Path, cache_dir: pa
             cached.write_bytes(data)
         atomic_install(data, dst_path, mode)
     print(f"  applied {entry['id']} ({len(entry['files'])} files)")
+
+
+def apply_omamobile_omarchy_patches(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Path) -> None:
+    apply_omamobile_shell_files(entry, rootfs, cache_dir)
+    tool = rootfs / "usr/bin/omamobile-omarchy-patches"
+    if not tool.is_file():
+        print(f"  skip {entry['id']} re-apply: {tool} missing")
+        return
+    res = subprocess.run(
+        [sys.executable, "-I", str(tool), "apply", "--root", str(rootfs), "--quiet"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        print(
+            f"  warn {entry['id']}: omamobile-omarchy-patches apply returned {res.returncode}: "
+            f"{(res.stderr or res.stdout).strip()}",
+            file=sys.stderr,
+        )
+    else:
+        print(f"  re-applied omamobile-omarchy series for {entry['id']}")
 
 
 def apply_omamobile_shell_patch(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Path) -> None:
@@ -315,7 +344,14 @@ def apply_hyprland_pkg(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Pat
     sha = entry["head_sha"]
     fork = entry["fork"]
     ver = entry["pkgver"]
-    pr_cache = cache_dir / f"{entry['id']}-{sha[:12]}"
+    extra = entry.get("extra_patches") or []
+    cache_suffix = sha[:12]
+    if extra:
+        h = hashlib.sha256(
+            (sha + ":" + ",".join(f"{e['fork']}@{e['head_sha']}:{e['path']}" for e in extra)).encode()
+        ).hexdigest()[:12]
+        cache_suffix = f"{sha[:8]}-{h}"
+    pr_cache = cache_dir / f"{entry['id']}-{cache_suffix}"
     cached_bin = pr_cache / "Hyprland"
     if not cached_bin.is_file():
         pr_cache.mkdir(parents=True, exist_ok=True)
@@ -329,6 +365,13 @@ def apply_hyprland_pkg(entry: dict, rootfs: pathlib.Path, cache_dir: pathlib.Pat
             src_dir = next(p for p in tmp_p.iterdir() if p.is_dir() and "hyprland" in p.name.lower())
             for patch_rel in entry["patches"]:
                 pdata = fetch_url(f"https://raw.githubusercontent.com/{fork}/{sha}/{patch_rel}")
+                subprocess.run(
+                    ["patch", "--batch", "-d", str(src_dir), "-p1", "--fuzz=0"],
+                    input=pdata,
+                    check=True,
+                )
+            for ex in extra:
+                pdata = fetch_url(f"https://raw.githubusercontent.com/{ex['fork']}/{ex['head_sha']}/{ex['path']}")
                 subprocess.run(
                     ["patch", "--batch", "-d", str(src_dir), "-p1", "--fuzz=0"],
                     input=pdata,
@@ -396,10 +439,12 @@ def apply_qt6_declarative_pkg(entry: dict, rootfs: pathlib.Path, cache_dir: path
 
 def check_github_status(prs: list[dict]) -> int:
     rc = 0
+    items: list[tuple[str, str, int, str, str]] = []
     for entry in prs:
-        repo = entry["repo"]
-        pr_num = entry["pr"]
-        want_sha = entry["head_sha"]
+        items.append((entry["id"], entry["repo"], entry["pr"], entry["head_sha"], entry["kind"]))
+        for ex in entry.get("extra_patches") or []:
+            items.append((ex["id"], ex["repo"], ex["pr"], ex["head_sha"], f"{entry['kind']}:extra"))
+    for eid, repo, pr_num, want_sha, kind in items:
         res = subprocess.run(
             [
                 "gh", "pr", "view", str(pr_num), "--repo", repo,
@@ -409,7 +454,7 @@ def check_github_status(prs: list[dict]) -> int:
             text=True,
         )
         if res.returncode != 0:
-            print(f"  ERROR {entry['id']} ({repo}#{pr_num}): {res.stderr.strip()}", file=sys.stderr)
+            print(f"  ERROR {eid} ({repo}#{pr_num}): {res.stderr.strip()}", file=sys.stderr)
             rc = 1
             continue
         info = json.loads(res.stdout)
@@ -417,13 +462,13 @@ def check_github_status(prs: list[dict]) -> int:
         mergeable = info.get("mergeable", "?")
         live_sha = info["headRefOid"]
         if state != "OPEN":
-            print(f"  PRUNE {entry['id']} ({repo}#{pr_num}): state={state} (remove from upstream-prs.json)")
+            print(f"  PRUNE {eid} ({repo}#{pr_num}): state={state} (remove from upstream-prs.json)")
             rc = 1
         elif live_sha != want_sha:
-            print(f"  DRIFT {entry['id']} ({repo}#{pr_num}): manifest={want_sha[:10]} live={live_sha[:10]}")
+            print(f"  DRIFT {eid} ({repo}#{pr_num}): manifest={want_sha[:10]} live={live_sha[:10]}")
             rc = 1
         else:
-            print(f"  OK    {entry['id']:<16} {repo}#{pr_num:<5} [{state}/{mergeable}] {live_sha[:10]} ({entry['kind']})")
+            print(f"  OK    {eid:<16} {repo}#{pr_num:<5} [{state}/{mergeable}] {live_sha[:10]} ({kind})")
     return rc
 
 
@@ -460,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if kind == "omamobile-shell-files":
             apply_omamobile_shell_files(entry, args.rootfs, args.cache_dir)
+        elif kind == "omamobile-omarchy-patches":
+            apply_omamobile_omarchy_patches(entry, args.rootfs, args.cache_dir)
         elif kind == "omamobile-shell-patch":
             apply_omamobile_shell_patch(entry, args.rootfs, args.cache_dir)
         elif kind == "omarchy-patch":

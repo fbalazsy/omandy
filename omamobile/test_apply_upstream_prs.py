@@ -20,16 +20,18 @@ SPEC.loader.exec_module(MOD)
 class ApplyUpstreamPrsTest(unittest.TestCase):
     def test_real_manifest_is_valid_and_disjoint(self) -> None:
         prs = MOD.load_manifest(MANIFEST_PATH)
-        self.assertEqual(len(prs), 12)
+        self.assertEqual(len(prs), 14)
         ids = {e["id"] for e in prs}
         for required in (
             "omamobile-553",
+            "omamobile-1152",
             "omamobile-1354",
             "omamobile-1384",
             "omamobile-1404",
             "omamobile-1405",
             "omamobile-1435",
             "omamobile-1448",
+            "omamobile-1452",
             "omatel-6",
             "omaphone-5",
             "omarchy-23045",
@@ -37,6 +39,9 @@ class ApplyUpstreamPrsTest(unittest.TestCase):
             "omarchy-23162",
         ):
             self.assertIn(required, ids)
+        by_id = {e["id"]: e for e in prs}
+        extra_ids = {ex["id"] for ex in by_id["omamobile-1404"].get("extra_patches", [])}
+        self.assertIn("omamobile-1453", extra_ids)
         for retired in ("omamobile-1353", "omamobile-1371"):
             self.assertNotIn(retired, ids)
         for entry in prs:
@@ -99,6 +104,20 @@ class ApplyUpstreamPrsTest(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"// qml\n")
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
             self.assertTrue(stat.S_IMODE(target.parent.stat().st_mode) & 0o111)
+
+    def test_validate_extra_patches_rejects_bad_sha(self) -> None:
+        bad = [
+            {
+                "id": "hypr", "repo": "derekross/omamobile", "pr": 1404, "fork": "f/o",
+                "head_sha": "a" * 40, "kind": "hyprland-pkg", "summary": "s",
+                "pkgver": "0.57.0", "patches": ["p1.patch"], "install_path": "usr/bin/Hyprland",
+                "extra_patches": [
+                    {"id": "extra", "repo": "derekross/omamobile", "pr": 1, "fork": "f/o", "head_sha": "bad", "path": "p2.patch"}
+                ],
+            }
+        ]
+        with self.assertRaises(ValueError):
+            MOD.validate_manifest(bad)
 
     def test_omarchy_patch_is_idempotent_with_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
