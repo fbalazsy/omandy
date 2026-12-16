@@ -39,6 +39,9 @@ class TestPatchRootfs(unittest.TestCase):
         _write(root, "usr/share/applications/uuctl.desktop", "[Desktop Entry]\nName=uuctl\n")
         _write(root, "etc/xdg/autostart/localsearch-3.desktop", "[Desktop Entry]\nName=LocalSearch\n")
         _write(root, "home/andy/.local/share/applications/andy-android-uri.desktop", "[Desktop Entry]\n")
+        (root / "usr/lib/firefox").mkdir(parents=True, exist_ok=True)
+        _write(root, "home/andy/.config/mozilla/firefox/abc123.default-release/prefs.js", "")
+        _write(root, "home/andy/.config/mozilla/firefox/abc123.default-release/chrome/userChrome.css", "/* user */\n")
         _write(
             root,
             "home/andy/.config/mimeapps.list",
@@ -90,6 +93,15 @@ class TestPatchRootfs(unittest.TestCase):
             self.assertIn("x-scheme-handler/tel=org.omamobile.Phone.desktop", mime)
             self.assertIn("x-scheme-handler/sms=org.omamobile.Messages.desktop", mime)
             self.assertNotIn("andy-android-uri.desktop", mime)
+            ff_pol = json.loads((root / "etc/firefox/policies/policies.json").read_text())
+            self.assertTrue(ff_pol["policies"]["Preferences"]["toolkit.legacyUserProfileCustomizations.stylesheets"]["Value"])
+            self.assertEqual(ff_pol["policies"]["Preferences"]["browser.uidensity"]["Value"], 1)
+            ff_css = (root / "home/andy/.config/mozilla/firefox/abc123.default-release/chrome/userChrome.css").read_text()
+            self.assertIn("/* user */", ff_css)
+            self.assertIn("andy-firefox-phone-width-v1:start", ff_css)
+            self.assertIn("min-width: 0 !important", ff_css)
+            self.assertIn("flex: 400 1 0 !important", ff_css)
+            self.assertIn("customizableui-special-spring", ff_css)
 
     def test_shell_json_keeps_fingerprint_enabled_when_chroot_present(self) -> None:
         with tempfile.TemporaryDirectory() as td:

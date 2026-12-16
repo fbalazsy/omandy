@@ -32,6 +32,68 @@ LEGACY_DESKTOP_FILES = (
     "andy-android-uri.desktop",
 )
 
+FIREFOX_MARKER_START = "/* andy-firefox-phone-width-v1:start */"
+FIREFOX_MARKER_END = "/* andy-firefox-phone-width-v1:end */"
+
+FIREFOX_POLICY_PREFS: dict[str, dict[str, object]] = {
+    "toolkit.legacyUserProfileCustomizations.stylesheets": {"Value": True, "Status": "default"},
+    "browser.uidensity": {"Value": 1, "Status": "default"},
+    "browser.tabs.inTitlebar": {"Value": 0, "Status": "default"},
+    "apz.allow_zooming": {"Value": True, "Status": "default"},
+    "apz.gtk.kinetic_scroll.enabled": {"Value": True, "Status": "default"},
+    "ui.osk.enabled": {"Value": True, "Status": "default"},
+    "widget.wayland.vsync.enabled": {"Value": True, "Status": "default"},
+}
+
+FIREFOX_USER_JS_BLOCK = (
+    f"{FIREFOX_MARKER_START}\n"
+    'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+    'user_pref("browser.uidensity", 1);\n'
+    'user_pref("browser.tabs.inTitlebar", 0);\n'
+    'user_pref("apz.allow_zooming", true);\n'
+    'user_pref("apz.gtk.kinetic_scroll.enabled", true);\n'
+    'user_pref("ui.osk.enabled", true);\n'
+    'user_pref("widget.wayland.vsync.enabled", true);\n'
+    f"{FIREFOX_MARKER_END}\n"
+)
+
+FIREFOX_USERCHROME_BLOCK = (
+    f"{FIREFOX_MARKER_START}\n"
+    '@-moz-document url("chrome://browser/content/browser.xhtml") {\n'
+    "  :root,\n"
+    "  #main-window,\n"
+    "  #navigator-toolbox,\n"
+    "  #TabsToolbar,\n"
+    "  #nav-bar,\n"
+    "  #nav-bar-customization-target,\n"
+    "  #urlbar-container,\n"
+    "  #wrapper-urlbar-container,\n"
+    "  #urlbar,\n"
+    "  .urlbar-input-box {\n"
+    "    min-width: 0 !important;\n"
+    "  }\n"
+    "  #urlbar-container,\n"
+    "  #wrapper-urlbar-container {\n"
+    "    flex: 400 1 0 !important;\n"
+    "    width: auto !important;\n"
+    "    max-width: none !important;\n"
+    "    margin-inline: 2px !important;\n"
+    "  }\n"
+    '  #nav-bar [id^="customizableui-special-spring"],\n'
+    "  #nav-bar toolbarspring,\n"
+    "  #vertical-spacer,\n"
+    "  #sidebar-button,\n"
+    "  #fxa-toolbar-menu-button,\n"
+    "  #ipprotection-button,\n"
+    "  #unified-extensions-button,\n"
+    "  .titlebar-spacer,\n"
+    "  .titlebar-buttonbox-container {\n"
+    "    display: none !important;\n"
+    "  }\n"
+    "}\n"
+    f"{FIREFOX_MARKER_END}\n"
+)
+
 
 def _chown(path: pathlib.Path, uid: int, gid: int) -> None:
     try:
@@ -193,6 +255,90 @@ def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
     return True
 
 
+def _upsert_marked_block(existing: str, start: str, end: str, block: str) -> str:
+    if start in existing and end in existing:
+        i = existing.index(start)
+        j = existing.index(end, i) + len(end)
+        if j < len(existing) and existing[j] == "\n":
+            j += 1
+        return existing[:i] + block + existing[j:]
+    if existing and not existing.endswith("\n"):
+        existing += "\n"
+    return existing + block
+
+
+def patch_firefox_mobile(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
+    """Fit desktop Linux Firefox cleanly inside phone-width outputs without disabling AutoConfig sandbox.
+
+    Writes `/etc/firefox/policies/policies.json` (merge-safe, default-status prefs) and updates
+    managed marker blocks in `user.js` and `chrome/userChrome.css` for every Firefox profile under
+    both XDG (`~/.config/mozilla/firefox`) and legacy (`~/.mozilla/firefox`) directories.
+    """
+    if not (rootfs / "usr/lib/firefox").is_dir():
+        return False
+    changed = False
+
+    policies_path = rootfs / "etc/firefox/policies/policies.json"
+    policies_data: dict[str, object] = {}
+    if policies_path.is_file():
+        try:
+            loaded = json.loads(policies_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                policies_data = loaded
+        except (OSError, ValueError):
+            policies_data = {}
+    inner = policies_data.get("policies")
+    if not isinstance(inner, dict):
+        inner = {}
+    prefs = inner.get("Preferences")
+    if not isinstance(prefs, dict):
+        prefs = {}
+    prefs_before = dict(prefs)
+    for k, v in FIREFOX_POLICY_PREFS.items():
+        if k not in prefs or prefs[k] != v:
+            prefs[k] = v
+    if prefs != prefs_before or not policies_path.is_file():
+        inner["Preferences"] = prefs
+        policies_data["policies"] = inner
+        _write_file(policies_path, json.dumps(policies_data, indent=2) + "\n", 0o644)
+        changed = True
+
+    home = rootfs / "home/andy"
+    if not home.is_dir():
+        return changed
+    for base in (home / ".config/mozilla/firefox", home / ".mozilla/firefox"):
+        if not base.is_dir():
+            continue
+        for entry in sorted(base.iterdir()):
+            if not entry.is_dir():
+                continue
+            is_profile = (
+                ".default" in entry.name
+                or (entry / "prefs.js").is_file()
+                or (entry / "times.json").is_file()
+            )
+            if not is_profile:
+                continue
+            user_js = entry / "user.js"
+            orig_js = user_js.read_text(encoding="utf-8", errors="ignore") if user_js.is_file() else ""
+            new_js = _upsert_marked_block(orig_js, FIREFOX_MARKER_START, FIREFOX_MARKER_END, FIREFOX_USER_JS_BLOCK)
+            if new_js != orig_js:
+                _write_file(user_js, new_js, 0o644)
+                _chown(user_js, uid, gid)
+                changed = True
+            chrome_dir = entry / "chrome"
+            css_path = chrome_dir / "userChrome.css"
+            orig_css = css_path.read_text(encoding="utf-8", errors="ignore") if css_path.is_file() else ""
+            new_css = _upsert_marked_block(orig_css, FIREFOX_MARKER_START, FIREFOX_MARKER_END, FIREFOX_USERCHROME_BLOCK)
+            if new_css != orig_css:
+                chrome_dir.mkdir(parents=True, exist_ok=True)
+                _write_file(css_path, new_css, 0o644)
+                _chown(chrome_dir, uid, gid)
+                _chown(css_path, uid, gid)
+                changed = True
+    return changed
+
+
 def patch_all(
     rootfs: pathlib.Path,
     uid: int = 10500,
@@ -207,6 +353,7 @@ def patch_all(
         "localsearch_autostart": hide_localsearch_autostart(rootfs, uid, gid),
         "first_run_done": mark_first_run_done(rootfs, uid, gid),
         "mimeapps": patch_mimeapps(rootfs, uid, gid),
+        "firefox_mobile": patch_firefox_mobile(rootfs, uid, gid),
     }
 
 
