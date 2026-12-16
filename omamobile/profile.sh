@@ -185,3 +185,29 @@ SSHD_EOF
         fi
     fi
 fi
+
+# Runs after D-Bus and `andyd` are live in `andy/background`. Places `omatel-agent` in the
+# unfrozen `andy/background` cgroup so incoming calls, speaker ringing, SMS, and Recents call
+# log entries are always processed even while `andy/gui` is frozen during screen-off deep sleep.
+andy_profile_post_init() {
+    [[ "${DRY_RUN:-0}" -eq 0 ]] || return 0
+    local _omatel_bin
+    _omatel_bin="$(command -v omatel-agent 2>/dev/null || true)"
+    [[ -n "$_omatel_bin" ]] || return 0
+    local _launched=0
+    if command -v andy >/dev/null 2>&1 && [[ -S "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" ]]; then
+        if andy call --socket "${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor" \
+            org.andy.Supervisor.EnsureSession \
+            "{\"spec\":{\"program\":\"$_omatel_bin\",\"args\":[],\"class\":\"background\",\"name\":\"omatel-agent\",\"env\":{\"HOME\":\"$HOME\",\"USER\":\"${USER:-andy}\",\"PATH\":\"$PATH\",\"LANG\":\"${LANG:-C.UTF-8}\",\"XDG_RUNTIME_DIR\":\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\",\"XDG_DATA_HOME\":\"${XDG_DATA_HOME:-$HOME/.local/share}\",\"XDG_CONFIG_HOME\":\"${XDG_CONFIG_HOME:-$HOME/.config}\",\"WAYLAND_DISPLAY\":\"wayland-1\",\"GSK_RENDERER\":\"${GSK_RENDERER:-vulkan}\",\"DBUS_SESSION_BUS_ADDRESS\":\"${DBUS_SESSION_BUS_ADDRESS:-}\",\"DBUS_SYSTEM_BUS_ADDRESS\":\"${DBUS_SYSTEM_BUS_ADDRESS:-}\"}}}" \
+            >/dev/null 2>&1; then
+            _launched=1
+        fi
+    fi
+    if [[ "$_launched" -eq 0 ]]; then
+        if declare -F supervise_bg >/dev/null 2>&1; then
+            supervise_bg "$_omatel_bin"
+        else
+            "$_omatel_bin" >/dev/null 2>&1 &
+        fi
+    fi
+}

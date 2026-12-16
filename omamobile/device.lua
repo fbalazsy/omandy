@@ -127,9 +127,9 @@ pcall(hl.layer_rule, { match = { namespace = "^omamobile-launcher$" }, no_anim =
 pcall(hl.layer_rule, { match = { namespace = "^omamobile-quicksettings$" }, no_anim = true })
 pcall(hl.layer_rule, { match = { namespace = "^omamobile-switcher$" }, no_anim = true })
 
--- 4. Start omatel-agent and andy-autorotate directly in zero-systemd containers
+-- 4. Start andy-autorotate directly in zero-systemd containers
 -- (`omarchy-launch-shell` and `omamobile-osk` / `squeekboard` are already started by
 -- Omarchy's / Omamobile's autostart.lua — launching squeekboard a second time here races
--- on zwp_input_method_v2 and sm.puri.OSK0; `andyd` is started by andy-session).
-o.launch_on_start("omatel-agent")
+-- on zwp_input_method_v2 and sm.puri.OSK0; `dbus-daemon`, `andyd`, and `omatel-agent` are
+-- launched in `andy/background` by `andy-session` / `profile.sh` so telephony stays unfrozen).
 o.launch_on_start("andy-autorotate")
