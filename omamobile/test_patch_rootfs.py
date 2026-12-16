@@ -349,6 +349,14 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         self.assertEqual(r_blk.returncode, 0)
         self.assertIn('org.andy.Telephony.SetAirplaneMode {"enabled":true}', self.log_file.read_text())
 
+        r_bt_off = self._run("rfkill", "block", "bluetooth")
+        self.assertEqual(r_bt_off.returncode, 0)
+        self.assertIn('org.andy.Bluetooth.SetPowered {"powered":false}', self.log_file.read_text())
+
+        r_bt_on = self._run("rfkill", "unblock", "bluetooth")
+        self.assertEqual(r_bt_on.returncode, 0)
+        self.assertIn('org.andy.Bluetooth.SetPowered {"powered":true}', self.log_file.read_text())
+
         r_nfc = self._run("rfkill", "unblock", "nfc")
         self.assertEqual(r_nfc.returncode, 0)
         self.assertIn('org.andy.Nfc.SetEnabled {"enabled":true}', self.log_file.read_text())

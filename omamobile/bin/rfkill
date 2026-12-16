@@ -8,12 +8,14 @@ case "${1:-}" in
     block)
         [[ -S "$sock" ]] || exit 0
         [[ "${2:-}" == "wlan" ]] && exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":true}' >/dev/null
+        [[ "${2:-}" == "bluetooth" ]] && { andy call org.andy.Bluetooth.SetPowered '{"powered":false}' >/dev/null 2>&1 || true; exit 0; }
         [[ "${2:-}" == "nfc" ]] && { andy call org.andy.Nfc.SetEnabled '{"enabled":false}' >/dev/null 2>&1 || true; exit 0; }
         exit 0
         ;;
     unblock)
         [[ -S "$sock" ]] || exit 0
         [[ "${2:-}" == "wlan" ]] && exec andy call org.andy.Telephony.SetAirplaneMode '{"enabled":false}' >/dev/null
+        [[ "${2:-}" == "bluetooth" ]] && { andy call org.andy.Bluetooth.SetPowered '{"powered":true}' >/dev/null 2>&1 || true; exit 0; }
         [[ "${2:-}" == "nfc" ]] && { andy call org.andy.Nfc.SetEnabled '{"enabled":true}' >/dev/null 2>&1 || true; exit 0; }
         exit 0
         ;;
