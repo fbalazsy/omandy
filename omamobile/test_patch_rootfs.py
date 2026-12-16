@@ -376,6 +376,78 @@ jq -e --arg k "$key" '.[$k]' "{self.state_file}"
         )
         self.assertEqual(res.stdout, "unset|wayland|hello")
 
+    def test_telephony_agent_runs_in_unfrozen_background_cgroup(self) -> None:
+        profile = (BIN_DIR.parent / "profile.sh").read_text(encoding="utf-8")
+        device_lua = (BIN_DIR.parent / "device.lua").read_text(encoding="utf-8")
+        self.assertIn("andy_profile_post_init()", profile)
+        self.assertIn("org.andy.Supervisor.EnsureSession", profile)
+        self.assertIn(r'\"class\":\"background\",\"name\":\"omatel-agent\"', profile)
+        self.assertIn(r'\"WAYLAND_DISPLAY\":\"wayland-1\"', profile)
+        self.assertNotIn('o.launch_on_start("omatel-agent")', device_lua)
+
+    def test_apply_transform_uses_lua_eval_and_fails_closed_on_stuck_output(self) -> None:
+        state_file = self.tmp / "mon_transform.txt"
+        cmd_log = self.tmp / "hyprctl.log"
+        mode_file = self.tmp / "hypr_mode.txt"
+
+        _write(
+            self.mock_bin,
+            "hyprctl",
+            f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> {cmd_log!s}
+if [[ "$1" == "-j" && "$2" == "monitors" ]]; then
+    cur=$(cat {state_file!s} 2>/dev/null || echo 0)
+    printf '[{{"name":"WAYLAND-1","width":1080,"height":2412,"refreshRate":119.998,"scale":2.25,"transform":%s}}]\\n' "$cur"
+    exit 0
+fi
+mode=$(cat {mode_file!s} 2>/dev/null || echo lua)
+if [[ "$1" == "eval" ]]; then
+    if [[ "$mode" == "stuck" ]]; then
+        echo "unknown request"
+        exit 0
+    fi
+    if [[ "$mode" == "lua" && "$2" =~ transform[[:space:]]*=[[:space:]]*([0-3]) ]]; then
+        printf '%s' "${{BASH_REMATCH[1]}}" > {state_file!s}
+        echo "ok"
+        exit 0
+    fi
+    echo "unknown request"
+    exit 0
+fi
+if [[ "$1" == "--batch" && "$mode" == "legacy" && "$2" =~ transform,([0-3]) ]]; then
+    printf '%s' "${{BASH_REMATCH[1]}}" > {state_file!s}
+    echo "ok"
+    exit 0
+fi
+echo "unknown request"
+exit 0
+""",
+            0o755,
+        )
+
+        # 1. Hyprland 0.57+ Lua path: rotates image via hl.monitor + rounded 120 Hz and exits 0
+        state_file.write_text("0", encoding="utf-8")
+        mode_file.write_text("lua", encoding="utf-8")
+        r_lua = self._run("andy-apply-transform", "3", with_socket=False)
+        self.assertEqual(r_lua.returncode, 0, r_lua.stderr)
+        log_txt = cmd_log.read_text(encoding="utf-8")
+        self.assertIn('eval hl.monitor({ output = "WAYLAND-1", mode = "1080x2412@120"', log_txt)
+        self.assertIn("transform = 3", log_txt)
+        self.assertEqual(state_file.read_text(encoding="utf-8"), "3")
+
+        # 2. Fail-closed: if compositor ignores transform (stays 0), exit non-zero so touch NEVER desyncs
+        state_file.write_text("0", encoding="utf-8")
+        mode_file.write_text("stuck", encoding="utf-8")
+        r_stuck = self._run("andy-apply-transform", "1", with_socket=False)
+        self.assertNotEqual(r_stuck.returncode, 0, "must fail closed when monitor transform did not change")
+
+        # 3. Legacy pre-0.57 fallback: eval returns unknown request -> falls back to keyword monitor
+        state_file.write_text("0", encoding="utf-8")
+        mode_file.write_text("legacy", encoding="utf-8")
+        r_leg = self._run("andy-apply-transform", "1", with_socket=False)
+        self.assertEqual(r_leg.returncode, 0, r_leg.stderr)
+        self.assertEqual(state_file.read_text(encoding="utf-8"), "1")
+
 
 if __name__ == "__main__":
     unittest.main()

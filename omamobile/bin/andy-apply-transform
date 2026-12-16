@@ -1,9 +1,32 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Apply display transform (0..3) and sync touch transform in Hyprland.
+# Apply display transform (0..3) and sync touch transform in Hyprland (0.57+ Lua & legacy fallback).
+# Fails closed (non-zero exit) if the compositor did not actually apply the requested transform,
+# preventing touch coordinates from ever rotating out of sync with the rendered output.
 t="${1:-0}"
-IFS=' ' read -r mon mode scale <<EOF
-$(hyprctl monitors -j 2>/dev/null | jq -r '.[0] | "\(.name // "") \(.width)x\(.height)@\(.refreshRate | floor) \(.scale // "auto")"')
+case "$t" in
+    0|1|2|3) ;;
+    *) exit 2 ;;
+esac
+
+IFS=' ' read -r mon mode scale cur_t <<EOF
+$(hyprctl -j monitors 2>/dev/null | jq -r '.[0] | "\(.name // "") \(if (.width // 0) > 0 and (.height // 0) > 0 and (.refreshRate // 0) > 0 then "\(.width)x\(.height)@\((.refreshRate + 0.5) | floor)" else "preferred" end) \(.scale // "auto") \(.transform // -1)"')
 EOF
 [ -n "$mon" ] || exit 1
-hyprctl --batch "keyword monitor ${mon},${mode},0x0,${scale},transform,${t} ; keyword input:touchdevice:transform ${t}" >/dev/null 2>&1
+[ "$cur_t" = "$t" ] && exit 0
+
+case "$scale" in
+    ''|*[!0-9.]*) lua_scale="\"${scale:-auto}\"" ;;
+    *) lua_scale="$scale" ;;
+esac
+
+lua="hl.monitor({ output = \"${mon}\", mode = \"${mode}\", position = \"0x0\", scale = ${lua_scale}, transform = ${t} }); hl.config({ input = { touchdevice = { transform = ${t}, output = \"${mon}\" } } })"
+out=$(hyprctl eval "$lua" 2>&1 || true)
+case "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" in
+    *"unknown request"*|*"error"*|*"invalid"*)
+        hyprctl --batch "keyword monitor ${mon},${mode},0x0,${scale},transform,${t} ; keyword input:touchdevice:transform ${t} ; keyword input:touchdevice:output ${mon}" >/dev/null 2>&1 || true
+        ;;
+esac
+
+actual=$(hyprctl -j monitors 2>/dev/null | jq -r --arg m "$mon" '((.[] | select(.name == $m) | .transform) // .[0].transform // -1)')
+[ "$actual" = "$t" ]
