@@ -208,6 +208,18 @@ class MockFrameworkServer:
             body = {"event": {"apps": []}}
         elif method == "org.andy.Camera.Monitor":
             body = {"event": {"torch": {"available": False, "enabled": False, "level": 0, "maxLevel": 0}}}
+        elif method == "org.andy.Audio.Monitor":
+            body = {
+                "event": {
+                    "ringer": "normal",
+                    "doNotDisturb": False,
+                    "dndFilter": "all",
+                    "micMuted": False,
+                    "activeOutput": "speaker",
+                }
+            }
+        elif method == "org.andy.Audio.SetRinger":
+            body = {}
         else:
             body = {}
         out: dict = {"parameters": body}
