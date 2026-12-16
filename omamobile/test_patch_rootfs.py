@@ -103,6 +103,22 @@ class TestPatchRootfs(unittest.TestCase):
             self.assertIn("flex: 400 1 0 !important", ff_css)
             self.assertIn("customizableui-special-spring", ff_css)
 
+    def test_as_user_switches_and_restores_euid_egid_when_root(self) -> None:
+        from unittest import mock
+
+        calls: list[tuple[str, int]] = []
+        with (
+            mock.patch.object(MOD.os, "geteuid", return_value=0),
+            mock.patch.object(MOD.os, "getegid", return_value=0),
+            mock.patch.object(MOD.os, "setegid", side_effect=lambda v: calls.append(("egid", v))),
+            mock.patch.object(MOD.os, "seteuid", side_effect=lambda v: calls.append(("euid", v))),
+        ):
+            with self.assertRaises(RuntimeError):
+                with MOD._as_user(10500, 10500):
+                    calls.append(("body", 1))
+                    raise RuntimeError("boom")
+        self.assertEqual(calls, [("egid", 10500), ("euid", 10500), ("body", 1), ("euid", 0), ("egid", 0)])
+
     def test_shell_json_keeps_fingerprint_enabled_when_chroot_present(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

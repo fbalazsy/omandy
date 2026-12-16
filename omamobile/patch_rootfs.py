@@ -9,6 +9,7 @@ and `/usr/local/share/applications/` — never mutates pacman-owned files under
 from __future__ import annotations
 
 import configparser
+import contextlib
 import io
 import json
 import os
@@ -255,6 +256,24 @@ def patch_mimeapps(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
     return True
 
 
+@contextlib.contextmanager
+def _as_user(uid: int, gid: int):
+    """Temporarily switch effective UID/GID so 0700 user directories work without CAP_DAC_OVERRIDE."""
+    orig_uid, orig_gid = os.geteuid(), os.getegid()
+    if orig_uid != 0 or (orig_uid == uid and orig_gid == gid):
+        yield
+        return
+    os.setegid(gid)
+    try:
+        os.seteuid(uid)
+        try:
+            yield
+        finally:
+            os.seteuid(orig_uid)
+    finally:
+        os.setegid(orig_gid)
+
+
 def _upsert_marked_block(existing: str, start: str, end: str, block: str) -> str:
     if start in existing and end in existing:
         i = existing.index(start)
@@ -309,33 +328,48 @@ def patch_firefox_mobile(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
     for base in (home / ".config/mozilla/firefox", home / ".mozilla/firefox"):
         if not base.is_dir():
             continue
-        for entry in sorted(base.iterdir()):
-            if not entry.is_dir():
-                continue
-            is_profile = (
-                ".default" in entry.name
-                or (entry / "prefs.js").is_file()
-                or (entry / "times.json").is_file()
-            )
-            if not is_profile:
-                continue
-            user_js = entry / "user.js"
-            orig_js = user_js.read_text(encoding="utf-8", errors="ignore") if user_js.is_file() else ""
-            new_js = _upsert_marked_block(orig_js, FIREFOX_MARKER_START, FIREFOX_MARKER_END, FIREFOX_USER_JS_BLOCK)
-            if new_js != orig_js:
-                _write_file(user_js, new_js, 0o644)
-                _chown(user_js, uid, gid)
-                changed = True
-            chrome_dir = entry / "chrome"
-            css_path = chrome_dir / "userChrome.css"
-            orig_css = css_path.read_text(encoding="utf-8", errors="ignore") if css_path.is_file() else ""
-            new_css = _upsert_marked_block(orig_css, FIREFOX_MARKER_START, FIREFOX_MARKER_END, FIREFOX_USERCHROME_BLOCK)
-            if new_css != orig_css:
-                chrome_dir.mkdir(parents=True, exist_ok=True)
-                _write_file(css_path, new_css, 0o644)
-                _chown(chrome_dir, uid, gid)
-                _chown(css_path, uid, gid)
-                changed = True
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(base)
+            for name in sorted(os.listdir(".")):
+                entry = pathlib.Path(name)
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if not entry.is_dir():
+                    continue
+                drop = os.geteuid() == 0 and st.st_uid == uid
+                ctx = _as_user(uid, gid) if drop else contextlib.nullcontext()
+                with ctx:
+                    is_profile = (
+                        ".default" in name
+                        or (entry / "prefs.js").is_file()
+                        or (entry / "times.json").is_file()
+                    )
+                    if not is_profile:
+                        continue
+                    user_js = entry / "user.js"
+                    orig_js = user_js.read_text(encoding="utf-8", errors="ignore") if user_js.is_file() else ""
+                    new_js = _upsert_marked_block(orig_js, FIREFOX_MARKER_START, FIREFOX_MARKER_END, FIREFOX_USER_JS_BLOCK)
+                    if new_js != orig_js:
+                        _write_file(user_js, new_js, 0o644)
+                        if not drop:
+                            _chown(user_js, uid, gid)
+                        changed = True
+                    chrome_dir = entry / "chrome"
+                    css_path = chrome_dir / "userChrome.css"
+                    orig_css = css_path.read_text(encoding="utf-8", errors="ignore") if css_path.is_file() else ""
+                    new_css = _upsert_marked_block(orig_css, FIREFOX_MARKER_START, FIREFOX_MARKER_END, FIREFOX_USERCHROME_BLOCK)
+                    if new_css != orig_css:
+                        chrome_dir.mkdir(parents=True, exist_ok=True)
+                        _write_file(css_path, new_css, 0o644)
+                        if not drop:
+                            _chown(chrome_dir, uid, gid)
+                            _chown(css_path, uid, gid)
+                        changed = True
+        finally:
+            os.chdir(orig_cwd)
     return changed
 
 
