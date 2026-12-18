@@ -373,6 +373,53 @@ def patch_firefox_mobile(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
     return changed
 
 
+def sanitize_agent_mcp_configs(rootfs: pathlib.Path, uid: int, gid: int) -> bool:
+    """Drop MCP servers whose absolute-path command binary does not exist in `rootfs`.
+
+    Prevents on-phone CLI harnesses (`agy` / `gemini`) from stalling on synced
+    desktop-only MCP servers (e.g. host-only developer tools or browser bridges).
+    Leaves empty or malformed files untouched.
+    """
+    home = rootfs / "home/andy"
+    if not home.is_dir():
+        return False
+    changed = False
+    for rel in (".gemini/config/mcp_config.json", ".gemini/settings.json"):
+        cfg = home / rel
+        if not cfg.is_file():
+            continue
+        try:
+            raw = cfg.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not raw.strip():
+            continue
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        servers = data.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        removed = []
+        for name, entry in list(servers.items()):
+            if not isinstance(entry, dict):
+                continue
+            cmd = entry.get("command")
+            if isinstance(cmd, str) and cmd.startswith("/"):
+                target = rootfs / cmd.lstrip("/")
+                if not target.exists():
+                    removed.append(name)
+                    servers.pop(name, None)
+        if removed:
+            _write_file(cfg, json.dumps(data, indent=2) + "\n")
+            _chown(cfg, uid, gid)
+            changed = True
+    return changed
+
+
 def patch_all(
     rootfs: pathlib.Path,
     uid: int = 10500,
@@ -388,6 +435,7 @@ def patch_all(
         "first_run_done": mark_first_run_done(rootfs, uid, gid),
         "mimeapps": patch_mimeapps(rootfs, uid, gid),
         "firefox_mobile": patch_firefox_mobile(rootfs, uid, gid),
+        "agent_mcp_configs": sanitize_agent_mcp_configs(rootfs, uid, gid),
     }
 
 

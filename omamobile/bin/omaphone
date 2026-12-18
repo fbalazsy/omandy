@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Wrapper for `omaphone` that raises the existing `org.omamobile.Phone` window
+# in Hyprland when invoked with an action/URI (e.g. `HeadsUp` Answer
+# `omaphone --in-call` or `xdg-open tel:...`) while already open in the
+# background.
+set -euo pipefail
+
+focus_bin=/usr/share/omarchy/bin/omarchy-hyprland-focus-app
+[[ -x "$focus_bin" ]] || focus_bin=$(command -v omarchy-hyprland-focus-app || true)
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" || -z "$focus_bin" ]]; then
+    exec /usr/bin/omaphone "$@"
+fi
+
+if [[ $# -eq 0 ]]; then
+    exec /usr/bin/omaphone
+fi
+
+/usr/bin/omaphone "$@" &
+rc_pid=$!
+
+(
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if "$focus_bin" '^org\.omamobile\.Phone$' >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.15
+    done
+) >/dev/null 2>&1 </dev/null &
+
+wait "$rc_pid"

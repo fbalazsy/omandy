@@ -47,6 +47,11 @@ class TestPatchRootfs(unittest.TestCase):
             "home/andy/.config/mimeapps.list",
             "[Default Applications]\nx-scheme-handler/https=andy-android-uri.desktop\n",
         )
+        _write(
+            root,
+            "home/andy/.gemini/config/mcp_config.json",
+            '{"mcpServers":{"host_only":{"command":"/nonexistent/host-mcp"}}}\n',
+        )
 
     def test_patch_all_applies_idempotently_and_never_mutates_system_files(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -475,6 +480,34 @@ exit 0
         r_leg = self._run("andy-apply-transform", "1", with_socket=False)
         self.assertEqual(r_leg.returncode, 0, r_leg.stderr)
         self.assertEqual(state_file.read_text(encoding="utf-8"), "1")
+
+    def test_sanitize_agent_mcp_configs_removes_missing_absolute_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            existing = root / "usr/local/bin/local-mcp"
+            existing.parent.mkdir(parents=True, exist_ok=True)
+            existing.write_text("#!/bin/sh\n", encoding="utf-8")
+            cfg = root / "home/andy/.gemini/config/mcp_config.json"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(
+                json.dumps({
+                    "mcpServers": {
+                        "missing_host": {"command": "/home/host/.local/bin/host-only-mcp"},
+                        "present_local": {"command": "/usr/local/bin/local-mcp"},
+                        "relative_cmd": {"command": "npx"},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            self.assertTrue(MOD.sanitize_agent_mcp_configs(root, 10500, 10500))
+            updated = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(updated["mcpServers"].keys()), ["present_local", "relative_cmd"])
+            self.assertFalse(MOD.sanitize_agent_mcp_configs(root, 10500, 10500))
+
+            empty = root / "home/andy/.gemini/settings.json"
+            empty.write_text("", encoding="utf-8")
+            self.assertFalse(MOD.sanitize_agent_mcp_configs(root, 10500, 10500))
+            self.assertEqual(empty.read_text(encoding="utf-8"), "")
 
 
 if __name__ == "__main__":

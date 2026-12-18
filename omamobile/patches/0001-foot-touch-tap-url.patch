@@ -1,0 +1,189 @@
+diff --git i/input.c w/input.c
+index f6ba9de..7f9df80 100644
+--- i/input.c
++++ w/input.c
+@@ -3595,6 +3595,19 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
+ 
+     switch (seat->touch.state) {
+     case TOUCH_STATE_HELD:
++        if (time <= seat->touch.time &&
++            seat->touch.surface_kind == TERM_SURF_GRID &&
++            seat->mouse.x >= term->margins.left &&
++            seat->mouse.x < term->width - term->margins.right &&
++            seat->mouse.y >= term->margins.top &&
++            seat->mouse.y < term->height - term->margins.bottom &&
++            urls_launch_at(seat, term, seat->mouse.col, seat->mouse.row,
++                           term->mouse_tracking != MOUSE_NONE, serial))
++        {
++            term->active_surface = TERM_SURF_NONE;
++            seat->touch.state = TOUCH_STATE_IDLE;
++            break;
++        }
+         wl_pointer_button(seat, NULL, seat->touch.serial, time, BTN_LEFT,
+                           WL_POINTER_BUTTON_STATE_PRESSED);
+         /* fallthrough */
+diff --git i/url-mode.c w/url-mode.c
+index d3e1fbb..c57713b 100644
+--- i/url-mode.c
++++ w/url-mode.c
+@@ -54,6 +54,7 @@ execute_binding(struct seat *seat, struct terminal *term,
+ 
+ static bool
+ spawn_url_launcher_with_token(struct terminal *term,
++                              const struct config_spawn_template *launch,
+                               const char *url,
+                               const char *xdg_activation_token)
+ {
+@@ -67,11 +68,11 @@ spawn_url_launcher_with_token(struct terminal *term,
+         return false;
+     }
+ 
+-    xassert(term->url.launch != NULL);
++    xassert(launch != NULL);
+     bool ret = false;
+ 
+     if (spawn_expand_template(
+-            term->url.launch, 2,
++            launch, 2,
+             (const char *[]){"url", "match"},
+             (const char *[]){url, url},
+             &argc, &argv))
+@@ -91,6 +92,7 @@ spawn_url_launcher_with_token(struct terminal *term,
+ 
+ struct spawn_activation_context {
+     struct terminal *term;
++    const struct config_spawn_template *launch;
+     char *url;
+ };
+ 
+@@ -99,20 +101,22 @@ activation_token_done(const char *token, void *data)
+ {
+     struct spawn_activation_context *ctx = data;
+ 
+-    spawn_url_launcher_with_token(ctx->term, ctx->url, token);
++    spawn_url_launcher_with_token(ctx->term, ctx->launch, ctx->url, token);
+     free(ctx->url);
+     free(ctx);
+ }
+ 
+ static bool
+-spawn_url_launcher(struct seat *seat, struct terminal *term, const char *url,
+-                   uint32_t serial)
++spawn_url_launcher(struct seat *seat, struct terminal *term,
++                   const struct config_spawn_template *launch,
++                   const char *url, uint32_t serial)
+ {
+-    xassert(term->url.launch != NULL);
++    xassert(launch != NULL);
+ 
+     struct spawn_activation_context *ctx = xmalloc(sizeof(*ctx));
+     *ctx = (struct spawn_activation_context){
+         .term = term,
++        .launch = launch,
+         .url = xstrdup(url),
+     };
+ 
+@@ -126,12 +130,14 @@ spawn_url_launcher(struct seat *seat, struct terminal *term, const char *url,
+     free(ctx->url);
+     free(ctx);
+ 
+-    return spawn_url_launcher_with_token(term, url, NULL);
++    return spawn_url_launcher_with_token(term, launch, url, NULL);
+ }
+ 
+ static void
+-activate_url(struct seat *seat, struct terminal *term, const struct url *url,
+-             uint32_t serial, bool paste_url_to_self)
++activate_url_with_launch(struct seat *seat, struct terminal *term,
++                         const struct config_spawn_template *launch,
++                         const struct url *url,
++                         uint32_t serial, bool paste_url_to_self)
+ {
+     char *url_string = NULL;
+ 
+@@ -176,7 +182,7 @@ activate_url(struct seat *seat, struct terminal *term, const struct url *url,
+ 
+     case URL_ACTION_LAUNCH:
+     case URL_ACTION_PERSISTENT: {
+-        spawn_url_launcher(seat, term, url_string, serial);
++        spawn_url_launcher(seat, term, launch, url_string, serial);
+         break;
+     }
+     }
+@@ -184,6 +190,62 @@ activate_url(struct seat *seat, struct terminal *term, const struct url *url,
+     free(url_string);
+ }
+ 
++static void
++activate_url(struct seat *seat, struct terminal *term, const struct url *url,
++             uint32_t serial, bool paste_url_to_self)
++{
++    activate_url_with_launch(seat, term, term->url.launch, url, serial, paste_url_to_self);
++}
++
++bool
++urls_launch_at(struct seat *seat, struct terminal *term,
++               int col, int row, bool osc8_only, uint32_t serial)
++{
++    if (urls_mode_is_active(term) || term->conf->url.launch.argv.args == NULL)
++        return false;
++
++    if (col < 0 || row < 0 || col >= term->cols || row >= term->rows)
++        return false;
++
++    const int grid_row = row + term->grid->view;
++    const uint64_t cols = (uint64_t)term->grid->num_cols;
++    const uint64_t pos = (uint64_t)grid_row * cols + (uint64_t)col;
++
++    url_list_t urls = tll_init();
++    urls_collect(term, URL_ACTION_LAUNCH, &term->conf->url.preg, true, &urls);
++
++    char *matched = NULL;
++    tll_foreach(urls, it) {
++        const struct url *u = &it->item;
++        if (osc8_only && !u->osc8)
++            continue;
++        const uint64_t start =
++            (uint64_t)u->range.start.row * cols + (uint64_t)u->range.start.col;
++        const uint64_t end =
++            (uint64_t)u->range.end.row * cols + (uint64_t)u->range.end.col;
++        if (pos >= start && pos <= end) {
++            matched = xstrdup(u->url);
++            break;
++        }
++    }
++
++    tll_foreach(urls, it) {
++        url_destroy(&it->item);
++        tll_remove(urls, it);
++    }
++
++    if (matched == NULL)
++        return false;
++
++    const struct url tmp = {
++        .url = matched,
++        .action = URL_ACTION_LAUNCH,
++    };
++    activate_url_with_launch(seat, term, &term->conf->url.launch, &tmp, serial, false);
++    free(matched);
++    return true;
++}
++
+ void
+ urls_input(struct seat *seat, struct terminal *term,
+            const struct key_binding_set *bindings, uint32_t key,
+diff --git i/url-mode.h w/url-mode.h
+index 530d7fe..7ec1577 100644
+--- i/url-mode.h
++++ w/url-mode.h
+@@ -21,6 +21,9 @@ void urls_assign_key_combos(const struct config *conf, url_list_t *urls);
+ void urls_render(struct terminal *term, const struct config_spawn_template *launch);
+ void urls_reset(struct terminal *term);
+ 
++bool urls_launch_at(struct seat *seat, struct terminal *term,
++                    int col, int row, bool osc8_only, uint32_t serial);
++
+ void urls_input(struct seat *seat, struct terminal *term,
+                 const struct key_binding_set *bindings, uint32_t key,
+                 xkb_keysym_t sym, xkb_mod_mask_t mods, xkb_mod_mask_t consumed,

@@ -41,8 +41,10 @@ case "$EVENT" in
             sleep 0.05
         done
         OMARCHY_SHELL_IPC_TIMEOUT=0.8s omarchy-shell -q lock dark || true
+        pkill -USR1 -f omamobile-call-watch >/dev/null 2>&1 || true
         ;;
     wake)
         OMARCHY_SHELL_IPC_TIMEOUT=0.8s omarchy-shell -q lock wake || true
+        pkill -USR1 -f omamobile-call-watch >/dev/null 2>&1 || true
         ;;
 esac

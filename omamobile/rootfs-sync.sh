@@ -127,6 +127,15 @@ if [[ -d "$PROFILE_DIR/bin" ]]; then
         install -m 0755 "$helper" "$ROOTFS/usr/local/bin/$(basename "$helper")"
     done
 fi
+# Ensure `agy` resolves to `/usr/local/bin/agy` even after `mise activate bash` prepends
+# `mise/installs/antigravity-cli/latest` ahead of `/usr/local/bin` in interactive shells.
+_MISE_ROOT="$ROOTFS/home/andy/.local/share/mise"
+if [[ -x "$ROOTFS/usr/local/bin/agy" ]] && [[ -d "$_MISE_ROOT/command-wrappers/bin" || -d "$_MISE_ROOT/installs/antigravity-cli" ]]; then
+    mkdir -p "$_MISE_ROOT/command-wrappers/bin"
+    ln -sfn /usr/local/bin/agy "$_MISE_ROOT/command-wrappers/bin/agy"
+    chown -h "$TARGET_UID:$TARGET_GID" "$_MISE_ROOT/command-wrappers/bin/agy" 2>/dev/null || true
+    chown "$TARGET_UID:$TARGET_GID" "$_MISE_ROOT/command-wrappers" "$_MISE_ROOT/command-wrappers/bin" 2>/dev/null || true
+fi
 
 # Provision on-phone agent context (`AGENTS.md` + `andy-phone` skill) for every CLI harness
 # (`agy`, `gemini`, `claude`, `codex`, `pi`, `opencode`) so local agents know how to control

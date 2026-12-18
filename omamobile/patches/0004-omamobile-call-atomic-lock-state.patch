@@ -1,0 +1,118 @@
+--- a/usr/share/omamobile/shell/plugins/omamobile.call/Call.qml
++++ b/usr/share/omamobile/shell/plugins/omamobile.call/Call.qml
+@@ -99,10 +99,14 @@
+     running: true
+     stdout: SplitParser {
+       onRead: function(line) {
++        var raw = null
++        try { raw = JSON.parse(String(line || "")) } catch (e) {}
++        var hasLocked = !!(raw && typeof raw.locked === "boolean")
++        if (hasLocked) root.locked = raw.locked
+         var s = CallModel.parseLine(line)
+         if (!s) return
+         root.callState = s
+-        if (root.anyCall) lockCheck.check()
++        if (root.anyCall && !hasLocked) lockCheck.check()
+       }
+     }
+     onExited: {
+@@ -124,10 +128,16 @@
+     command: ["omarchy-shell", "lock", "isLocked"]
+     function check() { if (!running) running = true }
+     stdout: SplitParser {
+-      onRead: function(line) { root.locked = String(line).trim() === "true" }
++      onRead: function(line) {
++        var v = String(line).trim()
++        if (v === "true") root.locked = true
++        else if (v === "false") root.locked = false
++      }
+     }
+   }
+ 
++  Component.onCompleted: lockCheck.check()
++
+   Timer {
+     interval: 1000
+     repeat: true
+--- a/usr/bin/omamobile-call-watch
++++ b/usr/bin/omamobile-call-watch
+@@ -31,6 +31,7 @@
+ 
+ import json
+ import os
++import signal
+ import subprocess
+ import sys
+ 
+@@ -78,15 +79,39 @@
+             "silenced": str(id_) in silenced}
+ 
+ 
+-def state_line(agent, calls, props, replies):
+-    return json.dumps({
++def state_line(agent, calls, props, replies, locked=None):
++    payload = {
+         "agent": bool(agent),
+         "calls": [call_dict(c, [str(s) for s in props.get("SilencedCalls", [])]) for c in calls] if agent else [],
+         "muted": bool(props.get("Muted", False)),
+         "route": str(props.get("Route", "earpiece") or "earpiece"),
+         "audioRouting": bool(props.get("AudioRouting", False)),
+         "replies": replies,
+-    }, separators=(",", ":"))
++    }
++    if locked is not None:
++        payload["locked"] = bool(locked)
++    return json.dumps(payload, separators=(",", ":"))
++
++
++def is_locked():
++    """Return True/False from `omarchy-shell lock isLocked`, or None on IPC failure."""
++    env = os.environ.copy()
++    env.setdefault("OMARCHY_SHELL_IPC_TIMEOUT", "0.4s")
++    try:
++        out = subprocess.run(
++            ["omarchy-shell", "lock", "isLocked"],
++            capture_output=True,
++            text=True,
++            timeout=0.8,
++            env=env,
++        ).stdout.strip()
++    except (OSError, subprocess.SubprocessError):
++        return None
++    if out == "true":
++        return True
++    if out == "false":
++        return False
++    return None
+ 
+ 
+ def logind_inhibit():
+@@ -169,7 +194,7 @@
+         test_log = os.environ.get("OMAMOBILE_CALL_WATCH_HOLD_LOG")
+         hold = test_hold(test_log) if test_log else SleepHold()
+ 
+-    def emit():
++    def emit(force_lock=False):
+         """Report the agent's state; returns it, written or not."""
+         agent = bus.name_has_owner(PHONE)
+         calls, props = [], {}
+@@ -180,7 +205,8 @@
+                 props = obj.GetAll(PHONE, dbus_interface=PROPS, timeout=5)
+             except dbus.DBusException:
+                 agent, calls, props = False, [], {}
+-        line = state_line(agent, calls, props, quick_replies())
++        locked = is_locked() if (not observe and (bool(calls) or force_lock)) else None
++        line = state_line(agent, calls, props, quick_replies(), locked=locked)
+         if hold is not None:
+             hold.update(bool(agent and calls))
+         if line == last[0]:
+@@ -208,7 +234,8 @@
+     # A call's elapsed time is the plugin's job; this only re-reads the
+     # agent now and then in case a signal was missed.
+     GLib.timeout_add_seconds(30, lambda: (emit(), True)[1])
+-    emit()
++    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: (emit(force_lock=True), True)[1])
++    emit(force_lock=not observe)
+     loop.run()
+     return 0
+ 

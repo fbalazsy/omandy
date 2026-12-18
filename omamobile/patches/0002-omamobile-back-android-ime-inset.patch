@@ -1,0 +1,43 @@
+--- a/usr/share/omamobile/shell/plugins/omamobile.back/Back.qml
++++ b/usr/share/omamobile/shell/plugins/omamobile.back/Back.qml
+@@ -2,6 +2,7 @@
+ import QtQuick
+ import Quickshell
+ import Quickshell.Hyprland
++import Quickshell.Io
+ import Quickshell.Wayland
+ import qs.Commons
+ import qs.Commons as Commons
+@@ -68,7 +69,23 @@
+   // `shell call omamobile.back state ''`
+   function state() {
+     return JSON.stringify({ fullscreen: fullscreenOnScreen, strips: !fullscreenOnScreen, edge: edge, threshold: BackModel.THRESHOLD,
+-                            asks: BackLink.names() })
++                            androidImeInset: androidImeInset, asks: BackLink.names() })
++  }
++
++  // Bottom inset (logical px) occupied by an active embedded IME (e.g. from `andy-app-window`),
++  // watched via inotify (zero polling) so edge-back strips stay clear of outer IME keys.
++  property int androidImeInset: 0
++  FileView {
++    id: androidImeInsetFile
++    path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/andy-ime-inset"
++    watchChanges: true
++    printErrors: false
++    onLoaded: {
++      var n = parseInt(String(text()).trim(), 10)
++      root.androidImeInset = (isFinite(n) && n > 0) ? n : 0
++    }
++    onFileChanged: reload()
++    onLoadFailed: root.androidImeInset = 0
+   }
+ 
+   // The touchable strip at each edge, and the width its window draws in.
+@@ -156,6 +173,7 @@
+         id: strip
+         anchors.top: parent.top
+         anchors.bottom: parent.bottom
++        anchors.bottomMargin: root.androidImeInset
+         x: win.rightEdge ? parent.width - width : 0
+         width: root.edge
+ 

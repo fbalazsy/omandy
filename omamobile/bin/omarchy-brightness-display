@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Delegate display power blank/wake to Android PowerManager via org.andy.Display.SetPowerState
 # instead of nested Wayland DPMS off/on so the physical OLED stays in lockstep with the lockscreen.
-if [[ -n "${ANDY_RUNTIME_DIR:-}" ]]; then
+if [[ -n "${ANDY_RUNTIME_DIR:-}" || -S /run/andy/org.andy.Framework ]]; then
+    export ANDY_RUNTIME_DIR="${ANDY_RUNTIME_DIR:-/run/andy}"
     case "${1:-}" in
         off)
             andy call org.andy.Display.SetPowerState '{"state":"off"}' >/dev/null 2>&1 || true

@@ -65,6 +65,21 @@ if ! (command -v omarchy-cmd-browser-handoff >/dev/null 2>&1 && omarchy-cmd-brow
     fi
 fi
 
-if [[ -n "$url" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v omarchy-hyprland-focus-app >/dev/null 2>&1; then
-    omarchy-hyprland-focus-app "^$(basename "$browser_exec" -stable).*$" >/dev/null 2>&1 || true
+focus_bin=/usr/share/omarchy/bin/omarchy-hyprland-focus-app
+[[ -x "$focus_bin" ]] || focus_bin=$(command -v omarchy-hyprland-focus-app || true)
+if [[ -n "$url" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -n "$focus_bin" ]]; then
+    pattern="^$(basename "$browser_exec" -stable).*$"
+    if ! "$focus_bin" "$pattern" >/dev/null 2>&1; then
+        # Cold launch: wait briefly for the browser window to map, then bring it forward.
+        setsid -f bash -c '
+            fbin="$1"
+            pat="$2"
+            for _ in $(seq 1 24); do
+                sleep 0.25
+                if "$fbin" "$pat" >/dev/null 2>&1; then
+                    exit 0
+                fi
+            done
+        ' _ "$focus_bin" "$pattern" </dev/null >/dev/null 2>&1
+    fi
 fi

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Wrapper for the `agy` CLI inside an `andy` session:
+# 1. Re-attaches to the live user session D-Bus (and clears SSH_* hints) when
+#    invoked over SSH so `agy` reads the GNOME Keyring token store instead of
+#    failing with a file-based auth prompt.
+# 2. Runs `agy` in the unfrozen `andy/background` cgroup via `andy run` so a
+#    screen-off idle timeout (`cgroup.freeze=1` on `andy/gui`) never kills or
+#    stalls an in-flight streaming turn. Once `agy` exits, zero background
+#    processes remain.
+set -euo pipefail
+
+runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -S "$runtime_dir/bus" ]]; then
+    export XDG_RUNTIME_DIR="$runtime_dir"
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime_dir/bus"
+    unset SSH_CONNECTION SSH_CLIENT SSH_TTY
+fi
+
+self_real=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")
+real_agy=""
+
+# Prefer the direct mise install to skip extra shim/wrapper indirection.
+mise_data="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+for candidate in \
+    "$mise_data/installs/antigravity-cli/latest/agy" \
+    "$mise_data/installs/agy/latest/agy"
+do
+    if [[ -x "$candidate" ]]; then
+        cand_real=$(readlink -f "$candidate" 2>/dev/null || echo "$candidate")
+        if [[ "$cand_real" != "$self_real" ]]; then
+            real_agy="$candidate"
+            break
+        fi
+    fi
+done
+
+if [[ -z "$real_agy" ]]; then
+    IFS=: read -ra path_dirs <<<"${PATH:-/usr/local/bin:/usr/bin:/bin}"
+    for dir in "${path_dirs[@]}"; do
+        [[ -n "$dir" ]] || continue
+        cand="$dir/agy"
+        [[ -x "$cand" && ! -d "$cand" ]] || continue
+        cand_real=$(readlink -f "$cand" 2>/dev/null || echo "$cand")
+        if [[ "$cand_real" == "$self_real" ]]; then
+            continue
+        fi
+        if [[ "$cand" == */mise/shims/agy || "$cand" == */mise/command-wrappers/bin/agy ]]; then
+            continue
+        fi
+        real_agy="$cand"
+        break
+    done
+fi
+
+if [[ -z "$real_agy" ]]; then
+    echo "agy: underlying binary not found" >&2
+    exit 127
+fi
+
+sup_sock="${ANDY_SUPERVISOR_SOCKET:-${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Supervisor}"
+proc_class="${ANDY_AGENT_CLASS:-background}"
+if [[ -S "$sup_sock" ]] && command -v andy >/dev/null 2>&1; then
+    exec andy run --class "$proc_class" -- "$real_agy" "$@"
+fi
+exec "$real_agy" "$@"

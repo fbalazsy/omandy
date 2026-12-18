@@ -5,15 +5,28 @@
 # preventing touch coordinates from ever rotating out of sync with the rendered output.
 t="${1:-0}"
 case "$t" in
-    0|1|2|3) ;;
+    0) varlink_t="normal" ;;
+    1) varlink_t="rotate_90" ;;
+    2) varlink_t="rotate_180" ;;
+    3) varlink_t="rotate_270" ;;
     *) exit 2 ;;
 esac
+
+sync_host_transform() {
+    fw_sock="${ANDY_FRAMEWORK_SOCKET:-${ANDY_RUNTIME_DIR:-/run/andy}/org.andy.Framework}"
+    if [ -S "$fw_sock" ] && command -v andy >/dev/null 2>&1; then
+        andy call --socket "$fw_sock" org.andy.Display.SetTransform "{\"transform\":\"${varlink_t}\"}" >/dev/null 2>&1 || true
+    fi
+}
 
 IFS=' ' read -r mon mode scale cur_t <<EOF
 $(hyprctl -j monitors 2>/dev/null | jq -r '.[0] | "\(.name // "") \(if (.width // 0) > 0 and (.height // 0) > 0 and (.refreshRate // 0) > 0 then "\(.width)x\(.height)@\((.refreshRate + 0.5) | floor)" else "preferred" end) \(.scale // "auto") \(.transform // -1)"')
 EOF
 [ -n "$mon" ] || exit 1
-[ "$cur_t" = "$t" ] && exit 0
+if [ "$cur_t" = "$t" ]; then
+    sync_host_transform
+    exit 0
+fi
 
 case "$scale" in
     ''|*[!0-9.]*) lua_scale="\"${scale:-auto}\"" ;;
@@ -29,4 +42,8 @@ case "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" in
 esac
 
 actual=$(hyprctl -j monitors 2>/dev/null | jq -r --arg m "$mon" '((.[] | select(.name == $m) | .transform) // .[0].transform // -1)')
-[ "$actual" = "$t" ]
+if [ "$actual" = "$t" ]; then
+    sync_host_transform
+    exit 0
+fi
+exit 1
